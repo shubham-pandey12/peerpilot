@@ -10,6 +10,7 @@
 //   multiagents web [session-id]
 // ============================================================================
 
+import { fileURLToPath } from "node:url";
 import { BrokerClient } from "../shared/broker-client.ts";
 import { DASHBOARD_REFRESH } from "../shared/constants.ts";
 import { resolveBrokerPort, brokerUrl } from "../shared/broker-url.ts";
@@ -212,7 +213,7 @@ let sessionId = await resolveSessionId(sessionArg);
 
 // --- HTML serving ---
 
-const DASHBOARD_DIR = new URL(".", import.meta.url).pathname;
+const DASHBOARD_DIR = fileURLToPath(new URL(".", import.meta.url));
 const indexHtml = Bun.file(`${DASHBOARD_DIR}index.html`);
 
 const server = Bun.serve({
