@@ -824,7 +824,7 @@ export abstract class BaseAdapter {
     }
 
     this.log("Starting broker daemon...");
-    const proc = Bun.spawn(["bun", this.brokerScript], {
+    const proc = Bun.spawn([process.execPath, this.brokerScript], {
       stdio: ["ignore", "ignore", "inherit"],
     });
     proc.unref();
