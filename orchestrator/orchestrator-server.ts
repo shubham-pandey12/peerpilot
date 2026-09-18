@@ -252,7 +252,7 @@ async function ensureBroker(brokerClient: BrokerClient): Promise<void> {
   }
 
   log(LOG_PREFIX, "Starting broker daemon...");
-  const brokerScript = new URL("../broker.ts", import.meta.url).pathname;
+  const brokerScript = fileURLToPath(new URL("../broker.ts", import.meta.url));
   const proc = Bun.spawn(["bun", brokerScript], {
     stdio: ["ignore", "ignore", "inherit"],
   });
