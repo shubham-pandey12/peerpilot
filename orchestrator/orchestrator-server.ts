@@ -6,6 +6,7 @@
 // headless AI agents. Exposes create_team, status, broadcast, control, etc.
 // ============================================================================
 
+import { fileURLToPath } from "node:url";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
@@ -184,7 +185,7 @@ function onDriverExit(sessionId: string, slotId: number, state: DriverSlot, code
 
 // --- Dashboard auto-launch ---
 
-const CLI_PATH = new URL("../cli.ts", import.meta.url).pathname;
+const CLI_PATH = fileURLToPath(new URL("../cli.ts", import.meta.url));
 // Tests and headless hosts run the orchestrator without terminal windows or a browser
 const DASHBOARDS_DISABLED = process.env.MULTIAGENTS_NO_DASHBOARD === "1";
 
@@ -221,7 +222,7 @@ function launchDashboard(sessionId: string, projectDir: string): void {
   }
 }
 
-const WEB_DASHBOARD_PATH = new URL("../dashboard/server.ts", import.meta.url).pathname;
+const WEB_DASHBOARD_PATH = fileURLToPath(new URL("../dashboard/server.ts", import.meta.url));
 
 /**
  * Launch the web dashboard as a background Bun process.
