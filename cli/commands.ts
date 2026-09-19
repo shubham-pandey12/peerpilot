@@ -185,7 +185,7 @@ export async function runCli(args: string[]): Promise<void> {
     case "web": {
       // Launch web dashboard server (auto-opens browser)
       const serverPath = fileURLToPath(new URL("../dashboard/server.ts", import.meta.url));
-      const proc = Bun.spawn(["bun", serverPath, ...(args[1] ? [args[1]] : [])], {
+      const proc = Bun.spawn([process.execPath, serverPath, ...(args[1] ? [args[1]] : [])], {
         cwd: process.cwd(),
         stdio: ["inherit", "inherit", "inherit"],
       });
