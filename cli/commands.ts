@@ -270,7 +270,7 @@ export async function runCli(args: string[]): Promise<void> {
     case "broker": {
       const sub = args[1];
       if (sub === "start") {
-        const proc = Bun.spawn(["bun", `${import.meta.dir}/../broker.ts`], {
+        const proc = Bun.spawn([process.execPath, `${import.meta.dir}/../broker.ts`], {
           stdio: ["ignore", "ignore", "ignore"],
         });
         proc.unref();
