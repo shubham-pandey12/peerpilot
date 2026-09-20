@@ -66,10 +66,8 @@ interface AgentConfigResult {
 }
 
 function findAgentCli(name: string): string | null {
-  try {
-    const which = Bun.spawnSync(["which", name]);
-    if (which.exitCode === 0) return new TextDecoder().decode(which.stdout).trim();
-  } catch { /* ok */ }
+  const found = Bun.which(name);
+  if (found) return found;
 
   const knownPaths: Record<string, string[]> = {
     claude: [
