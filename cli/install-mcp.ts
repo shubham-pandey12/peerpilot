@@ -44,11 +44,9 @@ const ORCH_SCRIPT = path.join(PACKAGE_ROOT, "orchestrator", "orchestrator-server
 
 // Resolve the bun binary (needed as the command since scripts use bun shebangs)
 function findBun(): string {
-  try {
-    const which = Bun.spawnSync(["which", "bun"]);
-    const found = new TextDecoder().decode(which.stdout).trim();
-    if (found) return found;
-  } catch { /* ok */ }
+  const found = Bun.which("bun");
+  if (found) return found;
+  if (process.platform === "win32") return process.execPath;
   // Fallback candidates
   for (const p of [
     path.join(HOME, ".bun", "bin", "bun"),
