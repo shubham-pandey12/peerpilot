@@ -39,13 +39,7 @@ const KNOWN_PATHS: Record<string, string[]> = {
 };
 
 function detectAgent(name: string): { available: boolean; version?: string; resolvedPath?: string } {
-  let agentPath: string | null = null;
-  try {
-    const which = Bun.spawnSync(["which", name]);
-    if (which.exitCode === 0) {
-      agentPath = new TextDecoder().decode(which.stdout).trim();
-    }
-  } catch { /* which failed */ }
+  let agentPath = Bun.which(name);
 
   if (!agentPath) {
     for (const p of (KNOWN_PATHS[name] ?? [])) {
