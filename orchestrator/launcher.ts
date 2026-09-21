@@ -124,10 +124,9 @@ export async function detectAgent(type: AgentType): Promise<AgentDetection> {
 
   // MULTIAGENTS_ANTIGRAVITY_COMMAND may name another binary plus leading arguments
   const command = type === "antigravity" ? antigravityCommand() : [cmd];
-  const which = Bun.spawnSync(["which", command[0]!], { env: spawnEnv });
-  const binPath = new TextDecoder().decode(which.stdout).trim();
+  const binPath = Bun.which(command[0]!, { PATH: ENRICHED_PATH });
 
-  if (which.exitCode !== 0 || !binPath) {
+  if (!binPath) {
     return { available: false };
   }
 
