@@ -10,6 +10,7 @@
 // results.
 // ============================================================================
 
+import * as os from "node:os";
 import type { Subprocess } from "bun";
 import type { AgentType, AgentLaunchConfig, Slot } from "../shared/types.ts";
 import type { BrokerClient } from "../shared/broker-client.ts";
@@ -39,9 +40,12 @@ const CLAUDE_MAX_TURNS = 200;
  * and spawned child processes can find claude, codex, gemini, bun, etc.
  */
 function enrichedPath(): string {
-  const home = process.env.HOME ?? "";
+  const home = process.env.HOME ?? os.homedir();
   const extra = [
     path.join(home, ".bun", "bin"),
+    ...(process.platform === "win32" && process.env.LOCALAPPDATA
+      ? [path.join(process.env.LOCALAPPDATA, "Microsoft", "WinGet", "Links"), path.join(process.env.LOCALAPPDATA, "agy", "bin")]
+      : []),
     path.join(home, ".local", "bin"),
     path.join(home, ".nvm", "versions", "node", "current", "bin"),   // nvm
     "/usr/local/bin",
@@ -52,11 +56,11 @@ function enrichedPath(): string {
     path.join(home, "bin"),
   ];
   const current = process.env.PATH ?? "";
-  const dirs = new Set(current.split(":"));
+  const dirs = new Set(current.split(path.delimiter));
   for (const d of extra) {
     if (!dirs.has(d)) dirs.add(d);
   }
-  return [...dirs].join(":");
+  return [...dirs].join(path.delimiter);
 }
 
 /** Cached enriched PATH — computed once per process. */
