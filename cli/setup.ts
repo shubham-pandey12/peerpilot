@@ -98,8 +98,7 @@ export async function setup(): Promise<void> {
   const client = new BrokerClient(BROKER_URL);
   let brokerAlive = await client.isAlive();
   if (!brokerAlive) {
-    const brokerBin = findBrokerBinary();
-    const proc = Bun.spawn([brokerBin], { stdio: ["ignore", "ignore", "ignore"] });
+    const proc = Bun.spawn([process.execPath, path.resolve(import.meta.dir, "../broker.ts")], { stdio: ["ignore", "ignore", "ignore"] });
     proc.unref();
     for (let i = 0; i < 30; i++) {
       if (await client.isAlive()) { brokerAlive = true; break; }
@@ -128,15 +127,4 @@ export async function setup(): Promise<void> {
   \x1b[90mmultiagents peers\x1b[0m         List connected agents
   \x1b[90mmultiagents install-mcp\x1b[0m   Reconfigure MCP if needed
 `);
-}
-
-function findBrokerBinary(): string {
-  try {
-    const which = Bun.spawnSync(["which", "multiagents-broker"]);
-    const found = new TextDecoder().decode(which.stdout).trim();
-    if (found) return found;
-  } catch { /* ok */ }
-  const bun = path.join(os.homedir(), ".bun", "bin", "multiagents-broker");
-  if (fs.existsSync(bun)) return bun;
-  return "multiagents-broker";
 }
