@@ -158,7 +158,7 @@ export function mcpServerCommand(agentType: AgentType): { command: string; args:
 
 /** The MCP config the Antigravity CLI, app and IDE share (https://antigravity.google/docs/mcp). */
 export function antigravityMcpConfigPath(): string {
-  return path.join(process.env.HOME ?? "", ".gemini", "config", "mcp_config.json");
+  return path.join(process.env.HOME ?? os.homedir(), ".gemini", "config", "mcp_config.json");
 }
 
 /**
@@ -273,7 +273,7 @@ export function codexThreadConfigFor(toml: string): Record<string, unknown> | un
 /** Config overrides for a Codex thread the orchestrator drives. */
 export function codexThreadConfig(): Record<string, unknown> | undefined {
   try {
-    return codexThreadConfigFor(fs.readFileSync(path.join(process.env.HOME ?? "", ".codex", "config.toml"), "utf-8"));
+    return codexThreadConfigFor(fs.readFileSync(path.join(process.env.HOME ?? os.homedir(), ".codex", "config.toml"), "utf-8"));
   } catch {
     return undefined;
   }
@@ -316,7 +316,7 @@ export async function ensureMcpConfigs(projectDir: string, sessionId: string, ag
   // dropped. The ONLY way to inject MCP servers is the global config file.
   const portOverride = brokerPortOverride();
   if (writeCodex) {
-    const codexGlobalDir = path.join(process.env.HOME ?? "", ".codex");
+    const codexGlobalDir = path.join(process.env.HOME ?? os.homedir(), ".codex");
     if (!fs.existsSync(codexGlobalDir)) fs.mkdirSync(codexGlobalDir, { recursive: true });
 
     const codexTomlPath = path.join(codexGlobalDir, "config.toml");
@@ -328,7 +328,7 @@ export async function ensureMcpConfigs(projectDir: string, sessionId: string, ag
   }
 
   // --- Gemini: ~/.gemini/settings.json ---
-  const geminiSettingsPath = path.join(process.env.HOME ?? "", ".gemini", "settings.json");
+  const geminiSettingsPath = path.join(process.env.HOME ?? os.homedir(), ".gemini", "settings.json");
   if (writeGemini) try {
     let geminiConfig: Record<string, unknown> = {};
     try {
