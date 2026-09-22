@@ -208,7 +208,7 @@ function launchDashboard(sessionId: string, projectDir: string): void {
       for (const term of ["gnome-terminal", "xterm", "konsole"]) {
         const which = Bun.spawnSync(["which", term], { env: { ...process.env, PATH: ENRICHED_PATH } });
         if (which.exitCode === 0) {
-          Bun.spawn([term, "--", "bun", CLI_PATH, "dashboard", sessionId], {
+          Bun.spawn([term, "--", process.execPath, CLI_PATH, "dashboard", sessionId], {
             cwd: projectDir,
             stdio: ["ignore", "ignore", "ignore"],
           }).unref();
@@ -231,7 +231,7 @@ const WEB_DASHBOARD_PATH = fileURLToPath(new URL("../dashboard/server.ts", impor
 function launchWebDashboard(sessionId: string, projectDir: string): void {
   if (DASHBOARDS_DISABLED) return;
   try {
-    const proc = Bun.spawn(["bun", WEB_DASHBOARD_PATH, sessionId], {
+    const proc = Bun.spawn([process.execPath, WEB_DASHBOARD_PATH, sessionId], {
       cwd: projectDir,
       env: { ...process.env, PATH: ENRICHED_PATH },
       stdio: ["ignore", "ignore", "ignore"],
@@ -253,7 +253,7 @@ async function ensureBroker(brokerClient: BrokerClient): Promise<void> {
 
   log(LOG_PREFIX, "Starting broker daemon...");
   const brokerScript = fileURLToPath(new URL("../broker.ts", import.meta.url));
-  const proc = Bun.spawn(["bun", brokerScript], {
+  const proc = Bun.spawn([process.execPath, brokerScript], {
     stdio: ["ignore", "ignore", "inherit"],
   });
   proc.unref();
