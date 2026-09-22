@@ -1,3 +1,6 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 // ============================================================================
 // multiagents — Constants & Defaults
 // ============================================================================
@@ -7,7 +10,7 @@ import type { AgentType, Guardrail } from "./types.ts";
 // --- Networking ---
 
 export const DEFAULT_BROKER_PORT = 7899;
-export const DEFAULT_DB_PATH = `${process.env.HOME}/.multiagents/peers.db`;
+export const DEFAULT_DB_PATH = join(process.env.HOME || homedir(), ".multiagents", "peers.db");
 export const BROKER_HOSTNAME = "127.0.0.1";
 
 // --- Polling intervals (ms) ---
