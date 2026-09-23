@@ -1345,7 +1345,7 @@ Bun.serve({
 
     if (req.method !== "POST") {
       if (path === "/health") {
-        return Response.json({ status: "ok", peers: (selectAllPeers.all() as Peer[]).length, pid: process.pid, version: BROKER_VERSION });
+        return Response.json({ service: "peerpilot-broker", status: "ok", peers: (selectAllPeers.all() as Peer[]).length, pid: process.pid, version: BROKER_VERSION });
       }
       return new Response("multiagents broker", { status: 200 });
     }

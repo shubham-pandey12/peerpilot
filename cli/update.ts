@@ -17,6 +17,7 @@ export type InstallKind = PackageManager | "local" | "source" | "unknown";
 /** What the broker's /health reports; anything else answering on the port is some other service. */
 export interface BrokerHealth {
   peers: number;
+  service?: string;
   pid?: number;
   version?: string;
 }
@@ -196,7 +197,8 @@ export function parseBrokerHealth(body: unknown): BrokerHealth | null {
   const b = body as Record<string, unknown>;
   if (b.status !== "ok" || typeof b.peers !== "number") return null;
   const health: BrokerHealth = { peers: b.peers };
-  if (typeof b.pid === "number") health.pid = b.pid;
+  if (typeof b.pid === "number" && Number.isSafeInteger(b.pid) && b.pid > 0) health.pid = b.pid;
+  if (typeof b.service === "string") health.service = b.service;
   if (typeof b.version === "string") health.version = b.version;
   return health;
 }
