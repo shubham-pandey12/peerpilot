@@ -1,4 +1,6 @@
 #!/usr/bin/env bun
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
 /**
  * multiagents broker daemon
  *
@@ -71,14 +73,7 @@ const PORT = resolveBrokerPort();
 const DB_PATH = process.env.MULTIAGENTS_DB ?? DEFAULT_DB_PATH;
 const BROKER_VERSION = ((await Bun.file(new URL("./package.json", import.meta.url)).json()) as { version: string }).version;
 
-// Ensure parent directory exists
-const dbDir = DB_PATH.substring(0, DB_PATH.lastIndexOf("/"));
-if (dbDir) {
-  try {
-    const { mkdirSync } = require("node:fs");
-    mkdirSync(dbDir, { recursive: true });
-  } catch {}
-}
+mkdirSync(dirname(DB_PATH), { recursive: true });
 
 // --- Database setup ---
 
