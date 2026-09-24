@@ -223,6 +223,10 @@ const server = Bun.serve({
   async fetch(req, server) {
     const url = new URL(req.url);
 
+    if (url.pathname === "/health") {
+      return Response.json({ service: "peerpilot-dashboard", pid: process.pid, status: "ok" });
+    }
+
     // WebSocket upgrade
     if (url.pathname === "/ws") {
       const upgraded = server.upgrade(req);
