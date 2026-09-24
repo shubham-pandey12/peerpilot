@@ -269,22 +269,28 @@ export async function runCli(args: string[]): Promise<void> {
 
     case "broker": {
       const sub = args[1];
+      const { probeBrokerHealth, stopBrokerProcess, stopBrokerOnPort } = await import("./update.ts");
       if (sub === "start") {
-        const proc = Bun.spawn([process.execPath, `${import.meta.dir}/../broker.ts`], {
-          stdio: ["ignore", "ignore", "ignore"],
+        const running = await probeBrokerHealth(BROKER_URL, 500);
+        if (running) {
+          console.log(`Broker already running on ${BROKER_URL}`);
+          return;
+        }
+        const proc = Bun.spawn([process.execPath, fileURLToPath(new URL("../broker.ts", import.meta.url))], {
+          stdio: ["ignore", "ignore", "inherit"],
         });
         proc.unref();
-        // Wait for broker to come up
-        const client = new BrokerClient(BROKER_URL);
-        for (let i = 0; i < 30; i++) {
-          if (await client.isAlive()) {
+        for (let i = 0; i < 30 && proc.exitCode === null; i++) {
+          const health = await probeBrokerHealth(BROKER_URL, 250);
+          if (health?.pid === proc.pid) {
             console.log(`Broker started on ${BROKER_URL} (PID ${proc.pid})`);
             return;
           }
           await Bun.sleep(200);
         }
-        console.error("Broker failed to start within 6s.");
-        process.exit(1);
+        if (proc.exitCode === null) proc.kill();
+        console.error(`Broker failed to start on ${BROKER_URL}. Check the port and SQLite path.`);
+        process.exitCode = 1;
       } else if (sub === "stop") {
         const { stopBrokerOnPort } = await import("./update.ts");
         try {
