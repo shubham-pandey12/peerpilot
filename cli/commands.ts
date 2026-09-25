@@ -292,12 +292,18 @@ export async function runCli(args: string[]): Promise<void> {
         console.error(`Broker failed to start on ${BROKER_URL}. Check the port and SQLite path.`);
         process.exitCode = 1;
       } else if (sub === "stop") {
-        const { stopBrokerOnPort } = await import("./update.ts");
         try {
-          console.log(stopBrokerOnPort(BROKER_PORT).length === 0 ? "Broker is not running." : "Broker stopped.");
+          const health = await probeBrokerHealth(BROKER_URL);
+          if (process.platform === "win32" && health && (!health.pid || health.service !== "peerpilot-broker")) {
+            throw new Error("Cannot verify the broker PID. Stop the older broker using its original launcher.");
+          }
+          const stopped = health
+            ? stopBrokerProcess(health, BROKER_PORT)
+            : process.platform === "win32" ? [] : stopBrokerOnPort(BROKER_PORT);
+          console.log(stopped.length === 0 ? "Broker is not running." : "Broker stopped.");
         } catch (err) {
           console.error(err instanceof Error ? err.message : String(err));
-          process.exit(1);
+          process.exitCode = 1;
         }
       } else if (sub === "status") {
         const client = new BrokerClient(BROKER_URL);
