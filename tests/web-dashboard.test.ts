@@ -8,8 +8,22 @@
 
 import { test, expect, beforeAll, afterAll, describe } from "bun:test";
 
-const BROKER_PORT = 17899;
-const DASHBOARD_PORT = 17900;
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+function reservePort() {
+  return Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+}
+
+const brokerReservation = reservePort();
+const dashboardReservation = reservePort();
+const BROKER_PORT = brokerReservation.port;
+const DASHBOARD_PORT = dashboardReservation.port;
+const tempDir = mkdtempSync(join(tmpdir(), "peerpilot dashboard "));
 const BROKER_URL = `http://127.0.0.1:${BROKER_PORT}`;
 const DASHBOARD_URL = `http://127.0.0.1:${DASHBOARD_PORT}`;
 let brokerProc: import("bun").Subprocess | null = null;
@@ -31,22 +45,16 @@ async function brokerPost(path: string, body: any): Promise<any> {
 
 beforeAll(async () => {
   // Start broker on test port
-  const brokerPath = new URL("../broker.ts", import.meta.url).pathname;
-  const tmpDb = `/tmp/multiagents-web-dash-test-${Date.now()}.db`;
-  brokerProc = Bun.spawn(["bun", brokerPath], {
+  brokerReservation.stop();
+  const brokerPath = fileURLToPath(new URL("../broker.ts", import.meta.url));
+  const tmpDb = join(tempDir, "peers.db");
+  brokerProc = Bun.spawn([process.execPath, brokerPath], {
     env: { ...process.env, MULTIAGENTS_PORT: String(BROKER_PORT), MULTIAGENTS_DB: tmpDb },
     stdout: "pipe",
-    stderr: "pipe",
+    stderr: "inherit",
   });
 
-  // Wait for broker
-  for (let i = 0; i < 50; i++) {
-    try {
-      const res = await fetch(`${BROKER_URL}/healthz`);
-      if (res.ok) break;
-    } catch { /* not ready */ }
-    await new Promise((r) => setTimeout(r, 200));
-  }
+  await waitForService(BROKER_URL, brokerProc);
 
   // Create a test session so the dashboard has data to show
   await brokerPost("/sessions/create", {
@@ -63,8 +71,9 @@ beforeAll(async () => {
   });
 
   // Start web dashboard
-  const dashPath = new URL("../dashboard/server.ts", import.meta.url).pathname;
-  dashboardProc = Bun.spawn(["bun", dashPath, "dash-test-session"], {
+  dashboardReservation.stop();
+  const dashPath = fileURLToPath(new URL("../dashboard/server.ts", import.meta.url));
+  dashboardProc = Bun.spawn([process.execPath, dashPath, "dash-test-session"], {
     env: {
       ...process.env,
       MULTIAGENTS_PORT: String(BROKER_PORT),
@@ -73,23 +82,54 @@ beforeAll(async () => {
       MULTIAGENTS_NO_OPEN: "1",
     },
     stdout: "pipe",
-    stderr: "pipe",
+    stderr: "inherit",
   });
 
-  // Wait for dashboard server
-  for (let i = 0; i < 50; i++) {
+  await waitForService(DASHBOARD_URL, dashboardProc);
+}, 15_000);
+
+async function waitForService(url: string, proc: import("bun").Subprocess) {
+  for (let i = 0; i < 50 && proc.exitCode === null; i++) {
     try {
-      const res = await fetch(DASHBOARD_URL);
-      if (res.ok) break;
+      const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(250) });
+      if (res.ok) {
+        const health = await res.json() as { pid?: number };
+        if (health.pid === proc.pid) return;
+      }
     } catch { /* not ready */ }
-    await new Promise((r) => setTimeout(r, 200));
+    await Bun.sleep(100);
   }
+  throw new Error(`Service failed to start at ${url}`);
+}
+
+afterAll(async () => {
+  brokerReservation.stop();
+  dashboardReservation.stop();
+  for (const proc of [dashboardProc, brokerProc]) {
+    if (proc?.exitCode === null) proc.kill();
+    if (proc) await proc.exited;
+  }
+  rmSync(tempDir, { recursive: true, force: true });
 });
 
-afterAll(() => {
-  dashboardProc?.kill();
-  brokerProc?.kill();
-});
+test("the Codex MCP entry can call list_peers on the temporary broker", async () => {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [fileURLToPath(new URL("../cli.ts", import.meta.url)), "mcp-server", "--agent-type", "codex"],
+    cwd: tempDir,
+    env: { MULTIAGENTS_PORT: String(BROKER_PORT) },
+  });
+  const client = new Client({ name: "peerpilot-smoke-test", version: "1.0.0" });
+  try {
+    await client.connect(transport);
+    const tools = await client.listTools();
+    expect(tools.tools.map((tool) => tool.name)).toContain("list_peers");
+    const result = await client.callTool({ name: "list_peers", arguments: { scope: "machine" } });
+    expect(result.isError).not.toBe(true);
+  } finally {
+    await client.close();
+  }
+}, 10_000);
 
 describe("Web Dashboard — HTTP server", () => {
   test("serves index.html on /", async () => {
