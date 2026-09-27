@@ -566,7 +566,7 @@ function render(state: DashboardState, sid: string | null): void {
     headerRight = `${connectedCount}/${state.slots.length} agents  ${sessionStatus}  ${DIM}${uptime}${RESET}`;
   }
 
-  const title = `${brokerDot} ${BOLD}${CYAN}${state.session?.name ?? sid ?? "multiagents"}${RESET}`;
+  const title = `${brokerDot} ${BOLD}${CYAN}${state.session?.name ?? sid ?? "PeerPilot"}${RESET}`;
   const versionTag = `${DIM}v${PKG_VERSION}${RESET}`;
   lines.push(` ${title}  ${headerRight}  ${versionTag}`);
 
