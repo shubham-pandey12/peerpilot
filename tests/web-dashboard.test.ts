@@ -137,7 +137,7 @@ describe("Web Dashboard — HTTP server", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/html");
     const html = await res.text();
-    expect(html).toContain("multiagents");
+    expect(html).toContain("<title>PeerPilot dashboard</title>");
     expect(html).toContain("connectWs");
   });
 
@@ -145,7 +145,7 @@ describe("Web Dashboard — HTTP server", () => {
     const res = await fetch(`${DASHBOARD_URL}/index.html`);
     expect(res.status).toBe(200);
     const html = await res.text();
-    expect(html).toContain("multiagents");
+    expect(html).toContain("<title>PeerPilot dashboard</title>");
   });
 
   test("returns 404 for unknown paths", async () => {
