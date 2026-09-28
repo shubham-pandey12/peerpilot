@@ -7,6 +7,8 @@ PeerPilot is a multi-agent orchestration platform for **Claude Code**, **Codex C
 
 Built on [MCP (Model Context Protocol)](https://modelcontextprotocol.io/).
 
+[Windows quick start, MCP setup, and troubleshooting](docs/windows.md)
+
 ## What It Does
 
 ```
