@@ -47,7 +47,7 @@ describe("detectInstall", () => {
   });
 
   test("a copy with a .git directory is a source checkout", () => {
-    expect(detectInstall("/Users/me/Documents/multiagents", { env: {}, exists: (p) => p.endsWith("/.git") })).toBe("source");
+    expect(detectInstall("/Users/me/Documents/multiagents", { env: {}, exists: (p) => /[/\\]\.git$/.test(p) })).toBe("source");
   });
 
   test("pnpm and yarn global installs are recognised so npm does not get a stray second copy", () => {
@@ -181,7 +181,7 @@ describe("runUpdate", () => {
   });
 
   test("--check also works from a source checkout", async () => {
-    const { deps, runs } = fakeDeps({ packageRoot: "/Users/me/Documents/multiagents", exists: (p) => p.endsWith("/.git") });
+    const { deps, runs } = fakeDeps({ packageRoot: "/Users/me/Documents/multiagents", exists: (p) => /[/\\]\.git$/.test(p) });
     const result = await runUpdate(["--check"], deps);
     expect(runs).toEqual([]);
     expect(result).toMatchObject({ ok: true, action: "check", kind: "source", installed: "0.5.0", latest: "0.6.0" });
@@ -213,7 +213,7 @@ describe("runUpdate", () => {
   });
 
   test("a source checkout is not upgraded through a package manager", async () => {
-    const { deps, runs, log } = fakeDeps({ packageRoot: "/Users/me/Documents/multiagents", exists: (p) => p.endsWith("/.git") });
+    const { deps, runs, log } = fakeDeps({ packageRoot: "/Users/me/Documents/multiagents", exists: (p) => /[/\\]\.git$/.test(p) });
     const result = await runUpdate([], deps);
     expect(runs).toEqual([]);
     expect(result).toMatchObject({ ok: true, action: "source-checkout", kind: "source" });
