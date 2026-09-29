@@ -110,11 +110,10 @@ describe("stopBrokerProcess", () => {
 
 describe("probeBrokerHealth", () => {
   test("gives up on a broker that accepts the connection but never answers", async () => {
-    const port = 17912;
-    const server = Bun.serve({ port, fetch: () => new Promise<Response>(() => {}) });
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Promise<Response>(() => {}) });
     try {
       const started = Date.now();
-      expect(await probeBrokerHealth(`http://127.0.0.1:${port}`, 500)).toBeNull();
+      expect(await probeBrokerHealth(server.url.origin, 500)).toBeNull();
       expect(Date.now() - started).toBeLessThan(5000);
     } finally {
       server.stop(true);
@@ -122,17 +121,19 @@ describe("probeBrokerHealth", () => {
   });
 
   test("reads a healthy broker", async () => {
-    const port = 17913;
-    const server = Bun.serve({ port, fetch: () => Response.json({ status: "ok", peers: 1, pid: 4242, version: "0.6.0" }) });
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ status: "ok", peers: 1, pid: 4242, version: "0.6.0" }) });
     try {
-      expect(await probeBrokerHealth(`http://127.0.0.1:${port}`, 2000)).toEqual({ peers: 1, pid: 4242, version: "0.6.0" });
+      expect(await probeBrokerHealth(server.url.origin, 2000)).toEqual({ peers: 1, pid: 4242, version: "0.6.0" });
     } finally {
       server.stop(true);
     }
   });
 
   test("treats a closed port as no broker", async () => {
-    expect(await probeBrokerHealth("http://127.0.0.1:17914", 2000)).toBeNull();
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("test") });
+    const origin = server.url.origin;
+    server.stop(true);
+    expect(await probeBrokerHealth(origin, 2000)).toBeNull();
   });
 });
 
