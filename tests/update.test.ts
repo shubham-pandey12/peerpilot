@@ -73,6 +73,8 @@ describe("parseBrokerHealth", () => {
   test("accepts only the broker's own health shape", () => {
     expect(parseBrokerHealth({ status: "ok", peers: 3 })).toEqual({ peers: 3 });
     expect(parseBrokerHealth({ status: "ok", peers: 0, pid: 4242, version: "0.6.0" })).toEqual({ peers: 0, pid: 4242, version: "0.6.0" });
+    expect(parseBrokerHealth({ status: "ok", peers: 0, pid: -1, service: "peerpilot-broker" }))
+      .toEqual({ peers: 0, service: "peerpilot-broker" });
     expect(parseBrokerHealth({ status: "ok" })).toBeNull();
     expect(parseBrokerHealth({ ok: true, peers: 1 })).toBeNull();
     expect(parseBrokerHealth({ status: "ok", peers: "3" })).toBeNull();
@@ -87,11 +89,18 @@ describe("stopBrokerProcess", () => {
   });
 
   test("stops the pid the broker reported without needing lsof", async () => {
-    const victim = Bun.spawn(["sleep", "600"], { stdout: "ignore", stderr: "ignore" });
-    const stopped = stopBrokerProcess({ peers: 0, pid: victim.pid }, 17909, { lsof: "definitely-not-installed-xyz" });
-    expect(stopped).toEqual([victim.pid]);
-    const ended = await Promise.race([victim.exited.then(() => true), Bun.sleep(3000).then(() => false)]);
-    expect(ended).toBe(true);
+    const victim = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 600_000)"], {
+      stdout: "ignore", stderr: "ignore",
+    });
+    try {
+      const stopped = stopBrokerProcess({ peers: 0, pid: victim.pid }, 17909, { lsof: "definitely-not-installed-xyz" });
+      expect(stopped).toEqual([victim.pid]);
+      const ended = await Promise.race([victim.exited.then(() => true), Bun.sleep(3000).then(() => false)]);
+      expect(ended).toBe(true);
+    } finally {
+      if (victim.exitCode === null) victim.kill();
+      await victim.exited;
+    }
   });
 
   test("without a reported pid and without lsof it says what to do instead of guessing", () => {
