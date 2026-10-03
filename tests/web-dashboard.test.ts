@@ -163,16 +163,37 @@ describe("Web Dashboard — API endpoints", () => {
     expect(sessions.some((s: any) => s.id === "dash-test-session")).toBe(true);
   });
 
-  test("/api/session switches session", async () => {
-    const res = await fetch(`${DASHBOARD_URL}/api/session`, {
+  test("/api/session reopens an archived session and rejects a missing session", async () => {
+    const archivedId = uid("archived");
+    await brokerPost("/sessions/create", {
+      id: archivedId, name: "Archived Dashboard Test", project_dir: tempDir,
+    });
+    await brokerPost("/sessions/update", { id: archivedId, status: "archived" });
+    const select = (id: string) => fetch(`${DASHBOARD_URL}/api/session`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: "dash-test-session" }),
+      body: JSON.stringify({ session_id: id }),
     });
-    expect(res.status).toBe(200);
-    const data = await res.json() as any;
-    expect(data.ok).toBe(true);
-    expect(data.session_id).toBe("dash-test-session");
+    try {
+      const res = await select(archivedId);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, session_id: archivedId });
+      expect((await select("missing-session")).status).toBe(404);
+      const snapshot = await new Promise<any>((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${DASHBOARD_PORT}/ws`);
+        const timeout = setTimeout(() => { ws.close(); reject(new Error("No session snapshot")); }, 2000);
+        ws.onmessage = ({ data }) => {
+          clearTimeout(timeout);
+          ws.close();
+          resolve(JSON.parse(data));
+        };
+      });
+      expect(snapshot.data.sessionId).toBe(archivedId);
+      expect(snapshot.data.session.status).toBe("archived");
+    } finally {
+      await select("dash-test-session");
+      await brokerPost("/sessions/delete", { id: archivedId });
+    }
   });
 
   test("/api/guardrail records the new limit on the broker", async () => {

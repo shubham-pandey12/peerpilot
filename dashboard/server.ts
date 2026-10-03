@@ -162,7 +162,9 @@ async function startPolling() {
   const gen = ++pollGeneration;
 
   // Initial fetch
-  currentState = await fetchState(sessionId);
+  const initialState = await fetchState(sessionId);
+  if (gen !== pollGeneration) return;
+  currentState = initialState;
   broadcastState(currentState);
 
   // Recursive tick — reads the global `sessionId` each cycle
@@ -177,6 +179,7 @@ async function startPolling() {
     if (!userPinnedSession && (complete || status === "archived") && sessionId) {
       try {
         const sessions = await broker.listSessions();
+        if (gen !== pollGeneration) return;
         const newer = sessions.find((s: any) =>
           s.status === "active" && s.id !== sessionId &&
           (s.created_at ?? 0) > (currentState?.session?.created_at ?? 0)
@@ -188,11 +191,10 @@ async function startPolling() {
       } catch { /* broker down */ }
     }
 
-    currentState = await fetchState(sessionId);
-    broadcastState(currentState);
-
-    // Stop if superseded
+    const nextState = await fetchState(sessionId);
     if (gen !== pollGeneration) return;
+    currentState = nextState;
+    broadcastState(currentState);
 
     // Schedule next tick: slow for completed/archived, fast for active
     const nextComplete = isSessionComplete(currentState);
@@ -238,14 +240,25 @@ const server = Bun.serve({
 
     // API: switch session
     if (url.pathname === "/api/session" && req.method === "POST") {
-      const body = await req.json() as { session_id?: string };
-      if (body.session_id) {
-        sessionId = body.session_id;
-        userPinnedSession = true; // User explicitly chose — don't auto-switch away
-        await startPolling();
-        return Response.json({ ok: true, session_id: sessionId });
+      const body = await req.json().catch(() => null) as { session_id?: string } | null;
+      const requestedId = body?.session_id;
+      if (typeof requestedId !== "string" || !requestedId) {
+        return Response.json({ error: "session_id required" }, { status: 400 });
       }
-      return Response.json({ error: "session_id required" }, { status: 400 });
+      try {
+        if (!(await broker.listSessions()).some(session => session.id === requestedId)) {
+          return Response.json({ error: "Session no longer exists" }, { status: 404 });
+        }
+      } catch {
+        return Response.json({ error: "Broker is unavailable" }, { status: 503 });
+      }
+      sessionId = requestedId;
+      userPinnedSession = true;
+      await startPolling();
+      if (sessionId !== requestedId) {
+        return Response.json({ error: "Another session was selected" }, { status: 409 });
+      }
+      return Response.json({ ok: true, session_id: requestedId });
     }
 
     // API: list sessions
@@ -254,7 +267,7 @@ const server = Bun.serve({
         const sessions = await broker.listSessions();
         return Response.json(sessions);
       } catch {
-        return Response.json([]);
+        return Response.json({ error: "Broker is unavailable" }, { status: 503 });
       }
     }
 
