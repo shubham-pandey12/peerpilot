@@ -46,11 +46,16 @@
       gap: 12px;
       flex-shrink: 0;
     }
-    .header-left { display: flex; align-items: center; gap: 12px; }
+    .header-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
     .header-title { font-weight: 600; font-size: 15px; }
     .header-session {
+      font: inherit;
       font-size: 13px;
-      color: var(--text-dim);
+      color: var(--text);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
       background: var(--surface2);
       padding: 2px 10px;
       border-radius: 12px;
@@ -258,7 +263,7 @@
     .picker-overlay.open { display: flex; }
     .picker {
       background: var(--surface); border: 1px solid var(--border);
-      border-radius: 10px; width: 480px; max-height: 420px;
+      border-radius: 10px; width: min(520px, calc(100% - 24px)); max-height: min(440px, calc(100dvh - 92px));
       display: flex; flex-direction: column; box-shadow: 0 16px 48px rgba(0,0,0,0.4);
       overflow: hidden;
     }
@@ -269,19 +274,17 @@
     }
     .picker-search::placeholder { color: var(--text-muted); }
     .picker-list { overflow-y: auto; flex: 1; padding: 4px 0; }
-    .picker-group { padding: 6px 14px 2px; font-size: 11px; font-weight: 600;
-      color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; }
     .picker-item {
-      display: flex; align-items: center; gap: 10px;
-      padding: 8px 14px; cursor: pointer; font-size: 13px;
-      transition: background 0.1s;
+      display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 12px;
+      width: 100%; padding: 8px 14px; cursor: pointer; text-align: left;
+      border: 0; border-left: 3px solid transparent; background: transparent; color: var(--text); font: inherit;
     }
     .picker-item:hover, .picker-item.focused { background: var(--surface2); }
-    .picker-item.active { border-left: 3px solid var(--accent); }
-    .picker-item-name { flex: 1; font-weight: 500; }
-    .picker-item-id { font-size: 11px; color: var(--text-muted); font-family: monospace; }
-    .picker-item-time { font-size: 11px; color: var(--text-muted); }
-    .picker-empty { padding: 20px; text-align: center; color: var(--text-dim); font-size: 13px; }
+    .picker-item.active { border-left-color: var(--accent); }
+    .picker-item-name { font-weight: 600; overflow-wrap: anywhere; }
+    .picker-item-time { grid-column: 1 / -1; font-size: 12px; color: var(--text-dim); }
+    .picker-empty { padding: 12px 14px; color: var(--text-dim); font-size: 13px; }
+    .picker-empty:empty { display: none; }
     .header-session { cursor: pointer; }
     .header-session:hover { border-color: var(--accent); color: var(--text); }
 
@@ -313,7 +316,7 @@
       <div class="header-left">
         <span class="conn-dot" id="conn-dot"></span>
         <span class="header-title">PeerPilot</span>
-        <span class="header-session" id="session-name" title="Click to switch sessions">connecting... &#9662;</span>
+        <button class="header-session" id="session-name" type="button" aria-haspopup="dialog" aria-expanded="false">Choose session &#9662;</button>
       </div>
       <div class="header-right">
         <span id="session-status-badge" class="badge" style="display:none"></span>
@@ -346,8 +349,9 @@
 
   <!-- Session Picker Overlay -->
   <div class="picker-overlay" id="picker-overlay">
-    <div class="picker">
-      <input class="picker-search" id="picker-search" type="text" placeholder="Search sessions..." autocomplete="off" />
+    <div class="picker" role="dialog" aria-label="Recent sessions">
+      <input class="picker-search" id="picker-search" type="search" aria-label="Search sessions" placeholder="Search sessions" autocomplete="off" />
+      <div class="picker-empty" id="picker-status" role="status"></div>
       <div class="picker-list" id="picker-list"></div>
     </div>
   </div>
@@ -412,6 +416,7 @@
 
     // Keyboard shortcuts
     document.addEventListener("keydown", (e) => {
+      if (e.target.closest("input, select, button, textarea, [contenteditable], .picker")) return;
       const tabs = ["agents", "messages", "plan", "knowledge", "files", "stats"];
       const num = parseInt(e.key);
       if (num >= 1 && num <= tabs.length) {
@@ -482,7 +487,7 @@
       }
 
       const name = document.getElementById("session-name");
-      name.textContent = (state.session?.name ?? state.sessionId ?? "no session") + " \u25BE";
+      name.textContent = (state.session?.name ?? state.sessionId ?? "Choose session") + " \u25BE";
 
       // Status badge
       const statusBadge = document.getElementById("session-status-badge");
@@ -801,88 +806,106 @@
     let allSessions = [];
     let pickerFocusIdx = 0;
     let pickerFiltered = [];
+    let pickerLoad = 0;
+    let pickerLoading = false;
+    let pickerError = "";
+    let switchingSession = false;
 
     function openPicker() {
       const overlay = document.getElementById("picker-overlay");
       const search = document.getElementById("picker-search");
       overlay.classList.add("open");
+      document.getElementById("session-name").setAttribute("aria-expanded", "true");
       search.value = "";
+      pickerFocusIdx = 0;
       search.focus();
       fetchSessions();
     }
 
     function closePicker() {
-      document.getElementById("picker-overlay").classList.remove("open");
+      const overlay = document.getElementById("picker-overlay");
+      if (!overlay.classList.contains("open")) return;
+      overlay.classList.remove("open");
+      const button = document.getElementById("session-name");
+      button.setAttribute("aria-expanded", "false");
+      button.focus();
+      pickerLoad++;
     }
 
+    const sessionActivity = session => session.last_active_at || session.created_at;
+
     async function fetchSessions() {
+      const load = ++pickerLoad;
+      allSessions = [];
+      pickerError = "";
+      pickerLoading = true;
+      renderPicker();
       try {
-        const res = await fetch("/api/sessions");
-        allSessions = await res.json();
-        // Sort: active first, then paused, then archived; within each group by most recent
-        allSessions.sort((a, b) => {
-          const order = { active: 0, paused: 1, archived: 2 };
-          const so = (order[a.status] ?? 3) - (order[b.status] ?? 3);
-          if (so !== 0) return so;
-          return (b.last_active_at ?? b.created_at ?? 0) - (a.last_active_at ?? a.created_at ?? 0);
-        });
-        renderPicker();
-      } catch { allSessions = []; renderPicker(); }
+        const res = await fetch("/api/sessions", { cache: "no-store" });
+        if (!res.ok) throw new Error("Unable to load sessions");
+        const sessions = await res.json();
+        if (load === pickerLoad) allSessions = sessions.sort((a, b) => sessionActivity(b) - sessionActivity(a));
+      } catch {
+        if (load === pickerLoad) pickerError = "Unable to load sessions. Reopen the picker to retry.";
+      } finally {
+        if (load === pickerLoad) {
+          pickerLoading = false;
+          renderPicker();
+        }
+      }
     }
 
     function renderPicker() {
-      const search = document.getElementById("picker-search").value.toLowerCase();
-      pickerFiltered = allSessions.filter(s =>
-        !search || s.name?.toLowerCase().includes(search) || s.id.toLowerCase().includes(search)
+      const search = document.getElementById("picker-search").value.trim().toLowerCase();
+      pickerFiltered = allSessions.filter(session =>
+        !search || session.name?.toLowerCase().includes(search) || session.id.toLowerCase().includes(search)
       );
       pickerFocusIdx = Math.min(pickerFocusIdx, Math.max(0, pickerFiltered.length - 1));
 
+      const status = document.getElementById("picker-status");
+      status.textContent = pickerError || (switchingSession ? "Opening session…" : pickerLoading ? "Loading sessions…"
+        : !allSessions.length ? "No sessions yet" : !pickerFiltered.length ? "No matching sessions" : "");
       const list = document.getElementById("picker-list");
-      if (!pickerFiltered.length) {
-        list.innerHTML = '<div class="picker-empty">No sessions found</div>';
-        return;
-      }
-
-      let html = "";
-      let lastStatus = "";
-      pickerFiltered.forEach((s, i) => {
-        if (s.status !== lastStatus) {
-          lastStatus = s.status;
-          const label = s.status === "active" ? "Active" : s.status === "paused" ? "Paused" : "Archived";
-          html += `<div class="picker-group">${label}</div>`;
-        }
-        const isCurrent = state?.sessionId === s.id;
-        const focused = i === pickerFocusIdx ? " focused" : "";
-        const active = isCurrent ? " active" : "";
-        const age = timeSince(s.last_active_at ?? s.created_at);
-        const statusDot = s.status === "active"
-          ? '<span style="color:var(--green)">&#9679;</span>'
-          : s.status === "paused"
-            ? '<span style="color:var(--yellow)">&#9679;</span>'
-            : '<span style="color:var(--text-muted)">&#9679;</span>';
-        html += `<div class="picker-item${focused}${active}" data-idx="${i}" data-id="${esc(s.id)}">
-          ${statusDot}
-          <span class="picker-item-name">${esc(s.name || s.id)}</span>
-          <span class="picker-item-id">${esc(s.id.length > 24 ? s.id.slice(0, 24) + "..." : s.id)}</span>
-          <span class="picker-item-time">${age}</span>
-        </div>`;
-      });
-      list.innerHTML = html;
-
-      // Scroll focused into view
-      const focusedEl = list.querySelector(".focused");
-      if (focusedEl) focusedEl.scrollIntoView({ block: "nearest" });
+      const badges = { active: "badge-connected", paused: "badge-review", archived: "badge-released" };
+      list.innerHTML = pickerFiltered.map((session, index) => {
+        const current = state?.sessionId === session.id;
+        const activity = new Date(sessionActivity(session));
+        const time = Number.isNaN(activity.getTime()) ? "Unknown" : activity.toLocaleString([], {
+          dateStyle: "medium", timeStyle: "short",
+        });
+        return `<button type="button" class="picker-item${index === pickerFocusIdx ? " focused" : ""}${current ? " active" : ""}"
+          data-idx="${index}" ${current ? 'aria-current="true"' : ""} ${switchingSession ? "disabled" : ""}>
+          <span class="picker-item-name">${esc(session.name || session.id)}</span>
+          <span class="badge ${badges[session.status] ?? "badge-idle"}">${esc(session.status)}</span>
+          <span class="picker-item-time">Last activity ${esc(time)}</span>
+        </button>`;
+      }).join("");
+      list.querySelector(".focused")?.scrollIntoView({ block: "nearest" });
     }
 
     async function selectSession(id) {
-      closePicker();
+      if (switchingSession) return;
+      const load = pickerLoad;
+      switchingSession = true;
+      pickerError = "";
+      renderPicker();
       try {
-        await fetch("/api/session", {
+        const res = await fetch("/api/session", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ session_id: id }),
         });
-      } catch {}
+        if (!res.ok) {
+          const result = await res.json();
+          throw new Error(result.error);
+        }
+        if (load === pickerLoad) closePicker();
+      } catch (error) {
+        if (load === pickerLoad) pickerError = error.message || "Unable to open session. Try again.";
+      } finally {
+        switchingSession = false;
+        if (document.getElementById("picker-overlay").classList.contains("open")) renderPicker();
+      }
     }
 
     // Click session name to open picker
@@ -902,7 +925,7 @@
     // Click on picker item
     document.getElementById("picker-list").addEventListener("click", (e) => {
       const item = e.target.closest(".picker-item");
-      if (item) selectSession(item.dataset.id);
+      if (item) selectSession(pickerFiltered[Number(item.dataset.idx)].id);
     });
 
     // Keyboard navigation in picker
