@@ -147,9 +147,10 @@
       transition: border-color 0.2s;
     }
     .agent-card:hover { border-color: var(--accent); }
-    .agent-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-    .agent-name { font-weight: 600; font-size: 14px; }
-    .agent-role { font-size: 12px; color: var(--text-dim); margin-bottom: 6px; }
+    .agent-top { display: flex; justify-content: space-between; align-items: start; gap: 8px; margin-bottom: 8px; }
+    .agent-name { font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
+    .agent-role, .agent-task { font-size: 12px; color: var(--text-dim); overflow-wrap: anywhere; }
+    .agent-task { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
     .agent-summary { font-size: 12px; color: var(--text-dim); line-height: 1.4; margin-top: 8px;
       border-top: 1px solid var(--border); padding-top: 8px; }
 
@@ -171,6 +172,9 @@
     .badge-released { background: rgba(125,133,144,0.1); color: var(--text-muted); }
     .badge-connected { background: rgba(63,185,80,0.15); color: var(--green); }
     .badge-disconnected { background: rgba(248,81,73,0.15); color: var(--red); }
+    .badge-starting { background: rgba(57,210,192,0.15); color: var(--cyan); }
+    .badge-completed { background: rgba(188,140,255,0.15); color: var(--purple); }
+    .agent-connection { flex: none; }
 
     /* --- Message feed --- */
     .msg-feed { max-height: calc(100vh - 160px); overflow-y: auto; }
@@ -565,18 +569,18 @@
       const label = {
         idle: "idle",
         working: "working",
-        done_pending_review: "in review",
-        addressing_feedback: "fixing",
+        done_pending_review: "Awaiting review",
+        addressing_feedback: "Addressing feedback",
         approved: "approved",
         released: "released",
       };
-      return `<span class="badge ${map[taskState] ?? "badge-idle"}">${label[taskState] ?? taskState}</span>`;
+      return `<span class="badge ${map[taskState] ?? "badge-idle"}">${esc(label[taskState] ?? taskState)}</span>`;
     }
 
-    function connBadge(status) {
-      return status === "connected"
-        ? '<span class="badge badge-connected">connected</span>'
-        : '<span class="badge badge-disconnected">disconnected</span>';
+    function agentConnection(slot) {
+      if (slot.status === "connected") return "Connected";
+      if (["approved", "released", "done_pending_review"].includes(slot.task_state)) return "Completed";
+      return slot.last_connected || slot.last_disconnected ? "Disconnected" : "Starting";
     }
 
     function renderAgents() {
@@ -595,15 +599,15 @@
         const tokens = (slot.input_tokens || slot.output_tokens)
           ? `<div style="font-size:11px;color:var(--text-muted);margin-top:4px">${fmtTokens(slot.input_tokens ?? 0)} in / ${fmtTokens(slot.output_tokens ?? 0)} out</div>`
           : "";
+        const connection = agentConnection(slot);
         return `<div class="agent-card">
           <div class="agent-top">
             <span class="agent-name">${esc(slot.display_name ?? `Slot ${slot.id}`)}</span>
-            ${connBadge(slot.status)}
+            <span class="agent-connection badge badge-${connection.toLowerCase()}">${connection}</span>
           </div>
-          <div class="agent-role">${esc(slot.role ?? slot.agent_type ?? "")}</div>
-          <div class="flex gap-2 items-center">
-            ${taskBadge(slot.task_state ?? "idle")}
-            <span style="font-size:11px;color:var(--text-muted)">${slot.agent_type}</span>
+          <div class="agent-role">Role ${esc(slot.role || "Unassigned")}</div>
+          <div class="agent-task">Task ${taskBadge(slot.task_state ?? "idle")}
+            <span>${esc(slot.agent_type)}</span>
           </div>
           ${tokens}
           ${summary ? `<div class="agent-summary">${esc(truncate(summary, 200))}</div>` : ""}
