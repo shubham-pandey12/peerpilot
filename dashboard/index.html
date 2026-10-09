@@ -212,22 +212,19 @@
     .msg-text { color: var(--text); word-break: break-word; flex: 1; }
 
     /* --- Plan --- */
-    .plan-header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-    .plan-title { font-weight: 600; font-size: 16px; }
-    .progress-bar {
-      flex: 1; max-width: 200px; height: 6px;
-      background: var(--surface2); border-radius: 3px; overflow: hidden;
-    }
-    .progress-fill { height: 100%; background: var(--green); border-radius: 3px; transition: width 0.3s; }
-    .plan-pct { font-size: 13px; color: var(--text-dim); font-weight: 600; }
-    .plan-item { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 13px; }
-    .plan-check { font-size: 16px; width: 20px; text-align: center; }
-    .plan-check.done { color: var(--green); }
-    .plan-check.progress { color: var(--cyan); }
-    .plan-check.blocked { color: var(--red); }
-    .plan-check.pending { color: var(--text-muted); }
-    .plan-assignee { margin-left: auto; font-size: 11px; color: var(--text-dim);
-      background: var(--surface2); padding: 1px 8px; border-radius: 8px; }
+    .plan-header { padding: 12px 14px; border-bottom: 1px solid var(--border); }
+    .plan-title { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+    .plan-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 6px; color: var(--text-dim); }
+    .plan-progress progress { accent-color: var(--green); width: min(200px, 100%); }
+    .plan-item { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 10rem) 6rem;
+      align-items: start; gap: 6px 12px; padding: 9px 14px; font-size: 13px; border-top: 1px solid var(--border); }
+    .plan-item:first-child { border-top: 0; }
+    .plan-item.blocked { border-left: 3px solid var(--red); background: rgba(248,81,73,0.06); }
+    .plan-item > * { overflow-wrap: anywhere; }
+    .plan-assignee { color: var(--text-dim); }
+    .plan-unassigned { color: var(--yellow); }
+    .plan-blocked { color: var(--red); }
+    .plan-item .badge { justify-self: start; }
 
     /* --- Stats --- */
     .stats-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
@@ -319,6 +316,8 @@
       .stats-grid { grid-template-columns: repeat(2, 1fr); }
       .header { flex-wrap: wrap; }
       .msg-from { min-width: 60px; }
+      .plan-item { grid-template-columns: minmax(0, 1fr) auto; }
+      .plan-task { grid-column: 1 / -1; }
     }
   </style>
 </head>
@@ -721,31 +720,32 @@
         return;
       }
       const { plan, items, completion } = state.plan;
-      const slotMap = new Map(state.slots.map(s => [s.id, s]));
-      const statusIcon = { done: '<span class="plan-check done">&#10003;</span>',
-        in_progress: '<span class="plan-check progress">&#9654;</span>',
-        blocked: '<span class="plan-check blocked">&#10007;</span>',
-        pending: '<span class="plan-check pending">&#9675;</span>' };
+      const slotMap = new Map(state.slots.map(slot => [slot.id, slot]));
+      const labels = { done: "Done", in_progress: "In progress", blocked: "Blocked", pending: "Pending" };
+      const badges = { done: "badge-approved", in_progress: "badge-working", blocked: "badge-disconnected", pending: "badge-idle" };
+      const done = items.filter(item => item.status === "done").length;
+      const blocked = items.filter(item => item.status === "blocked").length;
       const itemsHtml = items.map(item => {
-        const icon = statusIcon[item.status] ?? statusIcon.pending;
-        const assignee = item.assigned_to_slot ? slotMap.get(item.assigned_to_slot)?.display_name : null;
-        const dimClass = item.status === "done" ? 'style="opacity:0.5"' : "";
-        return `<div class="plan-item" ${dimClass}>
-          ${icon}
-          <span>${esc(item.label)}</span>
-          ${assignee ? `<span class="plan-assignee">${esc(assignee)}</span>` : ""}
-        </div>`;
+        const unassigned = item.assigned_to_slot == null;
+        const assignee = unassigned ? "Unassigned"
+          : slotMap.get(item.assigned_to_slot)?.display_name || item.assigned_name || `Slot ${item.assigned_to_slot}`;
+        return `<li class="plan-item${item.status === "blocked" ? " blocked" : ""}">
+          <span class="plan-task">${esc(item.label)}</span>
+          <span class="plan-assignee${unassigned ? " plan-unassigned" : ""}">${esc(assignee)}</span>
+          <span class="badge ${badges[item.status] ?? "badge-idle"}">${esc(labels[item.status] ?? item.status)}</span>
+        </li>`;
       }).join("");
 
       el.innerHTML = `<div class="card">
-        <div class="card-header">
-          <div class="plan-header">
-            <span class="plan-title">${esc(plan.title)}</span>
-            <div class="progress-bar"><div class="progress-fill" style="width:${completion}%"></div></div>
-            <span class="plan-pct">${completion}%</span>
+        <div class="plan-header">
+          <div class="plan-title">${esc(plan.title)}</div>
+          <div class="plan-progress">
+            <progress value="${Number(completion)}" max="100" aria-label="Plan completion"></progress>
+            <span>${done} of ${items.length} done (${Number(completion)}%)</span>
+            ${blocked ? `<span class="plan-blocked">${blocked} blocked</span>` : ""}
           </div>
         </div>
-        <div style="padding:12px 14px">${itemsHtml}</div>
+        ${itemsHtml ? `<ul>${itemsHtml}</ul>` : '<div class="empty">No tasks in this plan</div>'}
       </div>`;
     }
 
