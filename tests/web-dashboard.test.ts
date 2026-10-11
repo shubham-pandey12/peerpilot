@@ -323,7 +323,7 @@ describe("Web Dashboard — HTML content", () => {
     const html = await res.text();
     expect(html).toContain("new WebSocket");
     expect(html).toContain("connectWs");
-    expect(html).toContain("ws.onmessage");
+    expect(html).toContain("socket.onmessage");
   });
 
   test("contains CSS for dark theme", async () => {

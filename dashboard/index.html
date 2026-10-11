@@ -77,6 +77,7 @@
       border-bottom: 1px solid var(--border);
       padding: 0 16px;
       flex-shrink: 0;
+      overflow-x: auto;
     }
     .tab {
       padding: 8px 16px;
@@ -87,6 +88,7 @@
       font-weight: 500;
       transition: all 0.15s;
       display: flex;
+      flex: none;
       align-items: center;
       gap: 6px;
       user-select: none;
@@ -110,7 +112,12 @@
       overflow: auto;
       padding: 16px;
     }
-    .app { display: flex; flex-direction: column; height: 100vh; }
+    .app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+    .dashboard-notice { padding: 8px 12px; margin-bottom: 12px; border: 1px solid var(--border);
+      border-radius: 6px; background: var(--surface); color: var(--text); }
+    .dashboard-notice:empty { display: none; }
+    #ws-status[data-state="live"] { color: var(--green); }
+    #ws-status[data-state="broker-offline"], #ws-status[data-state="reconnecting"] { color: var(--yellow); }
 
     /* --- Cards --- */
     .card {
@@ -197,7 +204,7 @@
     }
     .msg-item:hover { background: var(--surface2); }
     .msg-time { color: var(--text-muted); font-size: 12px; white-space: nowrap; font-family: monospace; min-width: 60px; }
-    .msg-from { color: var(--accent); font-weight: 500; white-space: nowrap; min-width: 100px; }
+    .msg-from { color: var(--accent); font-weight: 500; width: 9em; flex: none; overflow-wrap: anywhere; }
     .msg-type {
       font-size: 10px; padding: 1px 6px; border-radius: 4px;
       text-transform: uppercase; font-weight: 600; white-space: nowrap;
@@ -209,7 +216,7 @@
     .msg-type-review_request { background: rgba(210,153,34,0.15); color: var(--yellow); }
     .msg-type-task_complete { background: rgba(63,185,80,0.15); color: var(--green); }
     .msg-type-release { background: rgba(188,140,255,0.15); color: var(--purple); }
-    .msg-text { color: var(--text); word-break: break-word; flex: 1; }
+    .msg-text { color: var(--text); overflow-wrap: anywhere; flex: 1; min-width: 0; }
 
     /* --- Plan --- */
     .plan-header { padding: 12px 14px; border-bottom: 1px solid var(--border); }
@@ -315,7 +322,12 @@
       .agents-grid { grid-template-columns: 1fr; }
       .stats-grid { grid-template-columns: repeat(2, 1fr); }
       .header { flex-wrap: wrap; }
-      .msg-from { min-width: 60px; }
+      .tabs { padding-inline: 4px; }
+      .tab { padding-inline: 10px; }
+      .msg-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 10px; }
+      .msg-from { width: auto; }
+      .msg-type { white-space: normal; max-width: 9ch; overflow-wrap: anywhere; }
+      .msg-text { grid-column: 1 / -1; }
       .plan-item { grid-template-columns: minmax(0, 1fr) auto; }
       .plan-task { grid-column: 1 / -1; }
     }
@@ -350,7 +362,8 @@
 
     <!-- Tab panels -->
     <div class="main" id="main">
-      <div id="panel-agents"></div>
+      <div id="dashboard-notice" class="dashboard-notice" role="status">Loading dashboard…</div>
+      <div id="panel-agents" class="hidden"></div>
       <div id="panel-messages" class="hidden">
         <div class="message-filters">
           <label>Agent<select id="message-agent"></select></label>
@@ -384,42 +397,41 @@
     let activeTab = "agents";
     let ws = null;
     let wsAttempt = 0;
+    let connection = "loading";
 
     // --- WebSocket ---
 
     function connectWs() {
-      const url = `ws://${location.host}/ws`;
-      ws = new WebSocket(url);
+      const url = new URL("/ws", location.href);
+      url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      const socket = new WebSocket(url);
+      ws = socket;
 
-      ws.onopen = () => {
+      socket.onmessage = (event) => {
+        let message;
+        try { message = JSON.parse(event.data); } catch { return; }
+        if (message.type !== "state") return;
+
         wsAttempt = 0;
-        document.getElementById("ws-status").textContent = "live";
-        document.getElementById("ws-status").style.color = "#3fb950";
+        const snapshot = message.data;
+        connection = snapshot.brokerAlive ? "live" : "broker-offline";
+        if (snapshot.brokerAlive) state = snapshot;
+        render();
       };
 
-      ws.onmessage = (e) => {
-        try {
-          const msg = JSON.parse(e.data);
-          if (msg.type === "state") {
-            state = msg.data;
-            render();
-          }
-        } catch {}
-      };
-
-      ws.onclose = () => {
-        document.getElementById("ws-status").textContent = "reconnecting...";
-        document.getElementById("ws-status").style.color = "#d29922";
-        const delay = Math.min(500 * Math.pow(2, wsAttempt) + Math.random() * 1000, 30000);
+      socket.onclose = () => {
+        connection = "reconnecting";
+        render();
+        const delay = Math.min(500 * 2 ** wsAttempt + Math.random() * 500, 30000);
         wsAttempt++;
         setTimeout(connectWs, delay);
       };
 
-      ws.onerror = () => ws.close();
-
-      // Keepalive ping
-      setInterval(() => { if (ws?.readyState === 1) ws.send("ping"); }, 30000);
+      socket.onerror = () => socket.close();
     }
+
+    // The timer follows the current socket across reconnects.
+    setInterval(() => { if (ws?.readyState === WebSocket.OPEN) ws.send("ping"); }, 30000);
 
     // --- Tab switching ---
 
@@ -429,7 +441,7 @@
       activeTab = tab.dataset.tab;
       document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
       tab.classList.add("active");
-      showPanel(activeTab);
+      render();
     });
 
     // Keyboard shortcuts
@@ -441,23 +453,35 @@
         activeTab = tabs[num - 1];
         document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
         document.querySelector(`[data-tab="${activeTab}"]`)?.classList.add("active");
-        showPanel(activeTab);
+        render();
       }
     });
-
-    function showPanel(tab) {
-      document.querySelectorAll("[id^='panel-']").forEach(p => p.classList.add("hidden"));
-      const panel = document.getElementById(`panel-${tab}`);
-      if (panel) panel.classList.remove("hidden");
-      if (state) render();
-    }
 
     // --- Rendering ---
 
     function render() {
+      const hasSession = Boolean(state?.session);
+      const notice = document.getElementById("dashboard-notice");
+      const status = document.getElementById("ws-status");
+      const stale = hasSession ? " Showing the last received data." : "";
+      const messages = {
+        loading: "Loading dashboard…",
+        reconnecting: `Dashboard connection lost. Reconnecting…${stale}`,
+        "broker-offline": `Broker connection lost. Waiting for the broker…${stale}`,
+        live: hasSession ? "" : "No session selected. Open the session picker to choose one.",
+      };
+      const indicators = { loading: "Loading", reconnecting: "Reconnecting", "broker-offline": "Broker offline", live: "Live" };
+      if (notice.textContent !== messages[connection]) notice.textContent = messages[connection];
+      status.dataset.state = connection;
+      status.textContent = indicators[connection];
+
+      document.querySelectorAll("[id^='panel-']").forEach(panel =>
+        panel.classList.toggle("hidden", !hasSession || panel.id !== `panel-${activeTab}`)
+      );
       if (!state) return;
       renderHeader();
       renderBadges();
+      if (!hasSession) return;
 
       switch (activeTab) {
         case "agents": renderAgents(); break;
@@ -488,8 +512,10 @@
       const isPaused = sessionStatus === "paused";
 
       // Dot color: green=active, yellow=paused, dim=completed/archived, red=broker down
-      if (!state.brokerAlive) {
+      if (connection !== "live") {
         dot.className = "conn-dot dead";
+        dot.style.background = "";
+        dot.style.boxShadow = "";
       } else if (isArchived || complete) {
         dot.className = "conn-dot";
         dot.style.background = "var(--text-muted)";
@@ -505,7 +531,7 @@
       }
 
       const name = document.getElementById("session-name");
-      name.textContent = (state.session?.name ?? state.sessionId ?? "Choose session") + " \u25BE";
+      name.textContent = (state.session?.name ?? "Choose session") + " \u25BE";
 
       // Status badge
       const statusBadge = document.getElementById("session-status-badge");
@@ -554,6 +580,8 @@
         else if (m > 0) timeStr = `${m}m ${s}s`;
         else timeStr = `${s}s`;
         document.getElementById("uptime").textContent = timeStr;
+      } else {
+        document.getElementById("uptime").textContent = "";
       }
     }
 
@@ -1010,6 +1038,7 @@
     });
 
     // --- Boot ---
+    render();
     connectWs();
   </script>
 </body>
