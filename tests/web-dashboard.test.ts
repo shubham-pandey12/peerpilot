@@ -3,14 +3,15 @@
  * Web Dashboard tests — validates the dashboard server starts, serves HTML,
  * accepts WebSocket connections, and pushes broker state to clients.
  *
- * Requires a real broker on a test port (same pattern as session-lifecycle.test.ts).
+ * Runs a temporary broker and dashboard. To include the browser regression, set
+ * PEERPILOT_TEST_BROWSER to the path of a Chrome or Edge executable.
  */
 
 import { test, expect, beforeAll, afterAll, describe } from "bun:test";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,9 +44,7 @@ async function brokerPost(path: string, body: any): Promise<any> {
   return res.json();
 }
 
-beforeAll(async () => {
-  // Start broker on test port
-  brokerReservation.stop();
+async function startBroker() {
   const brokerPath = fileURLToPath(new URL("../broker.ts", import.meta.url));
   const tmpDb = join(tempDir, "peers.db");
   brokerProc = Bun.spawn([process.execPath, brokerPath], {
@@ -53,8 +52,12 @@ beforeAll(async () => {
     stdout: "pipe",
     stderr: "inherit",
   });
-
   await waitForService(BROKER_URL, brokerProc);
+}
+
+beforeAll(async () => {
+  brokerReservation.stop();
+  await startBroker();
 
   // Create a test session so the dashboard has data to show
   await brokerPost("/sessions/create", {
@@ -109,7 +112,7 @@ afterAll(async () => {
     if (proc?.exitCode === null) proc.kill();
     if (proc) await proc.exited;
   }
-  rmSync(tempDir, { recursive: true, force: true });
+  rmSync(tempDir, { recursive: true, force: true, maxRetries: 5 });
 });
 
 test("the Codex MCP entry can call list_peers on the temporary broker", async () => {
@@ -138,7 +141,7 @@ describe("Web Dashboard — HTTP server", () => {
     expect(res.headers.get("content-type")).toContain("text/html");
     const html = await res.text();
     expect(html).toContain("<title>PeerPilot dashboard</title>");
-    expect(html).toContain("connectWs");
+    expect(html).toContain("Loading dashboard…");
   });
 
   test("serves index.html on /index.html", async () => {
@@ -334,3 +337,182 @@ describe("Web Dashboard — HTML content", () => {
     expect(html).toContain("#0f1117");
   });
 });
+const browserPath = process.env.PEERPILOT_TEST_BROWSER;
+
+async function waitUntil<T>(check: () => Promise<T>, description: string): Promise<NonNullable<T>> {
+  const deadline = Date.now() + 8000;
+  do {
+    const result = await check();
+    if (result) return result;
+    await Bun.sleep(50);
+  } while (Date.now() < deadline);
+  throw new Error("Timed out waiting for " + description);
+}
+
+test.skipIf(!browserPath)("browser renders live dashboard changes, reconnects and fits narrow screens", async () => {
+  if (!browserPath) throw new Error("Set PEERPILOT_TEST_BROWSER to a Chrome or Edge executable.");
+  const profile = join(tempDir, "browser-profile");
+  const browser = Bun.spawn([browserPath, "--headless", "--no-first-run", "--no-default-browser-check",
+    "--disable-background-networking", "--disable-gpu", "--remote-debugging-port=0",
+    "--user-data-dir=" + profile, "about:blank"], { stdout: "ignore", stderr: "ignore" });
+  let socket: WebSocket | undefined;
+  let nextId = 0;
+  function command(method: string, params: Record<string, unknown> = {}) {
+    const client = socket!;
+    const id = ++nextId;
+    return new Promise<any>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        client.removeEventListener("message", receive);
+        reject(new Error("Browser command timed out: " + method));
+      }, 3000);
+      function receive(event: MessageEvent) {
+        const response = JSON.parse(event.data);
+        if (response.id !== id) return;
+        clearTimeout(timeout);
+        client.removeEventListener("message", receive);
+        if (response.error) reject(new Error(response.error.message));
+        else resolve(response.result);
+      }
+      client.addEventListener("message", receive);
+      client.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  const evaluate = async (expression: string) => {
+    const reply = await command("Runtime.evaluate", { expression, returnByValue: true });
+    if (reply.exceptionDetails) throw new Error(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text);
+    return reply.result.value;
+  };
+  const waitFor = (expression: string) => waitUntil(() => evaluate(expression), expression);
+  const resize = (width: number) => command("Emulation.setDeviceMetricsOverride", {
+    width, height: 860, deviceScaleFactor: 1, mobile: false,
+  });
+  const openTab = (tab: string) => evaluate('document.querySelector("[data-tab=' + tab + ']").click()');
+  const click = (selector: string) => evaluate("document.querySelector(" + JSON.stringify(selector) + ").click()");
+  const choose = (id: string, value: string) => evaluate(
+    "(() => { const select = document.getElementById(" + JSON.stringify(id) + "); " +
+    "select.value = " + JSON.stringify(value) + "; select.dispatchEvent(new Event('change')); })()"
+  );
+
+  try {
+    const port = await waitUntil(async () => {
+      if (browser.exitCode !== null) throw new Error("The test browser exited before opening DevTools.");
+      try { return Number(readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]); }
+      catch { return undefined; }
+    }, "the isolated browser");
+    const pages = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json() as
+      Array<{ type: string; webSocketDebuggerUrl: string }>;
+    const page = pages.find(target => target.type === "page");
+    if (!page) throw new Error("The test browser has no page.");
+    socket = new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise<void>((resolve, reject) => {
+      socket!.addEventListener("open", () => resolve(), { once: true });
+      socket!.addEventListener("error", () => reject(new Error("Cannot connect to test browser")), { once: true });
+    });
+
+    const sessionId = uid("recent");
+    await brokerPost("/sessions/create", { id: sessionId, name: "Recent Browser Session", project_dir: tempDir });
+    await brokerPost("/sessions/update", { id: sessionId, status: "paused" });
+    const addAgent = (name: string, role: string) => brokerPost("/slots/create", {
+      session_id: sessionId, display_name: name, role, agent_type: "codex",
+    });
+    const alpha = await addAgent("Alpha", "Reviewer");
+    const beta = await addAgent("Beta", "Engineer");
+    const gamma = await addAgent("Gamma", "Tester");
+    const delta = await addAgent("Delta", "Verifier");
+    await brokerPost("/slots/update", { id: alpha.id, status: "connected", task_state: "working" });
+    await brokerPost("/slots/update", { id: gamma.id, status: "disconnected", task_state: "idle" });
+    await brokerPost("/slots/update", { id: delta.id, status: "disconnected", task_state: "approved" });
+
+    await resize(1280);
+    await command("Page.navigate", { url: DASHBOARD_URL });
+    await waitFor("document.querySelector('#ws-status')?.textContent === 'Live'");
+    await click("#session-name");
+    await waitFor("document.querySelector('.picker-item')?.textContent.includes('Recent Browser Session')");
+    expect(await evaluate("document.querySelector('.picker-item').textContent")).toContain("Last activity");
+    expect(await evaluate("document.querySelector('.picker-item .badge').textContent")).toBe("paused");
+    await evaluate("document.querySelector('#picker-search').value = 'no such session'; document.querySelector('#picker-search').dispatchEvent(new Event('input'))");
+    await waitFor("document.querySelector('#picker-status').textContent === 'No matching sessions'");
+    await evaluate("document.querySelector('#picker-search').value = 'Recent Browser'; document.querySelector('#picker-search').dispatchEvent(new Event('input'))");
+    await click(".picker-item");
+    await waitFor("document.querySelector('#session-name').textContent.includes('Recent Browser Session')");
+    expect(await evaluate("[...document.querySelectorAll('.agent-connection')].map(el => el.textContent)"))
+      .toEqual(["Connected", "Starting", "Disconnected", "Completed"]);
+    expect(await evaluate("document.querySelector('.agent-role').textContent")).toContain("Reviewer");
+
+    await openTab("messages");
+    await waitFor("document.querySelector('#message-feed').textContent.includes('No messages yet')");
+    const send = async (id: number, msg_type: string, text: string) => {
+      expect((await brokerPost("/send-message", {
+        session_id: sessionId, from_id: "orchestrator", to_slot_id: id, msg_type, text,
+      })).ok).toBe(true);
+    };
+    await send(alpha.id, "chat", "Alpha chat");
+    await send(beta.id, "feedback", "Beta feedback");
+    await waitFor("document.querySelector('#message-type option[value=feedback]')");
+    await choose("message-agent", "slot:" + alpha.id);
+    await choose("message-type", "feedback");
+    expect(await evaluate("document.querySelector('#message-feed').textContent")).toContain("No messages match");
+    await send(beta.id, "feedback", "Hidden beta update");
+    await send(alpha.id, "feedback", "Visible alpha update");
+    await waitFor("document.querySelector('#message-feed').textContent.includes('Visible alpha update')");
+    expect(await evaluate("document.querySelector('#message-feed').textContent")).not.toContain("Hidden beta update");
+    await click("#message-reset");
+    expect(await evaluate("document.querySelector('#message-feed').textContent")).toContain("Hidden beta update");
+
+    await openTab("plan");
+    await waitFor("document.querySelector('#panel-plan').textContent.includes('No plan created')");
+    const plan = await brokerPost("/plan/create", {
+      session_id: sessionId, title: "Dashboard plan",
+      items: [{ label: "Review the result", assigned_to_slot: alpha.id }, { label: "Follow up" }],
+    });
+    await brokerPost("/plan/update-item", { item_id: plan.items[1].id, status: "blocked" });
+    await waitFor("document.querySelector('.plan-item.blocked')?.textContent.includes('Unassigned')");
+    expect(await evaluate("document.querySelector('.plan-assignee').textContent")).toBe("Alpha");
+    await brokerPost("/plan/update-item", { item_id: plan.items[0].id, status: "done" });
+    await waitFor("document.querySelector('progress')?.value === 50");
+
+    await brokerPost("/slots/update", { id: beta.id, status: "connected", task_state: "addressing_feedback" });
+    await waitFor("state.slots.some(slot => slot.display_name === 'Beta' && slot.status === 'connected')");
+    expect(await evaluate("document.querySelector('.tab.active').dataset.tab")).toBe("plan");
+    await openTab("agents");
+    expect(await evaluate("document.querySelectorAll('.agent-card')[1].textContent")).toContain("Addressing feedback");
+
+    for (const width of [1280, 360]) {
+      await resize(width);
+      for (const tab of ["agents", "messages", "plan"]) {
+        await openTab(tab);
+        expect(await evaluate("document.querySelector('#main').scrollWidth <= document.querySelector('#main').clientWidth")).toBe(true);
+      }
+      await click("#session-name");
+      await waitFor("document.querySelector('.picker-item')");
+      expect(await evaluate("document.querySelector('.picker').getBoundingClientRect().right <= innerWidth")).toBe(true);
+      await click("#picker-overlay");
+    }
+
+    const oldBroker = brokerProc!;
+    oldBroker.kill();
+    await oldBroker.exited;
+    await waitFor("document.querySelector('#dashboard-notice').textContent.includes('Broker connection lost')");
+    expect((await fetch(DASHBOARD_URL + "/api/sessions")).status).toBe(503);
+    expect(await evaluate("document.querySelector('progress').value")).toBe(50);
+    await startBroker();
+    await waitFor("document.querySelector('#ws-status').textContent === 'Live'");
+    // Close the actual socket and let the page reconnect with its selected session and tab.
+    await evaluate("ws.close()");
+    await waitFor("document.querySelector('#ws-status').textContent === 'Reconnecting'");
+    await waitFor("document.querySelector('#ws-status').textContent === 'Live'");
+    expect(await evaluate("document.querySelector('.tab.active').dataset.tab")).toBe("plan");
+    expect(await evaluate("document.querySelector('#session-name').textContent")).toContain("Recent Browser Session");
+
+    for (const id of [sessionId, "dash-test-session"]) await brokerPost("/sessions/delete", { id });
+    await waitFor("document.querySelector('#dashboard-notice').textContent.includes('No session selected')");
+    await click("#session-name");
+    await waitFor("document.querySelector('#picker-status').textContent === 'No sessions yet'");
+    expect(await evaluate("document.querySelectorAll('.picker-item').length")).toBe(0);
+  } finally {
+    if (socket?.readyState === WebSocket.OPEN) await command("Browser.close").catch(() => {});
+    socket?.close();
+    if (browser.exitCode === null) browser.kill();
+    await browser.exited;
+  }
+}, 45_000);
