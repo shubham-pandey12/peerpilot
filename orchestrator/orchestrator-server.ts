@@ -11,6 +11,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
   CallToolRequestSchema,
+  type CallToolResult,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import type { Subprocess } from "bun";
@@ -680,7 +681,7 @@ Each agent receives role-specific best practices, tool discovery hints, and comp
 }));
 
 // Tool implementations
-async function callOrchestratorTool({ name, arguments: args }: { name: string; arguments?: Record<string, unknown> }) {
+async function callOrchestratorTool({ name, arguments: args }: { name: string; arguments?: Record<string, unknown> }): Promise<CallToolResult> {
   const brokerClient = new BrokerClient(BROKER_URL);
 
   try {
@@ -693,6 +694,28 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
           agents: AgentLaunchConfig[];
           plan?: { label: string; agent_name?: string }[];
         };
+
+        if (typeof project_dir !== "string" || !project_dir.trim()
+          || typeof session_name !== "string" || !slugify(session_name)
+          || !Array.isArray(agents) || !agents.length) {
+          throw new Error("A project directory, session name and at least one agent are required.");
+        }
+        const names = new Set<string>();
+        for (const agent of agents) {
+          if (!agent || !LAUNCHABLE_AGENT_TYPES.some(type => type === agent.agent_type)
+            || typeof agent.name !== "string" || !agent.name.trim()
+            || typeof agent.role !== "string" || !agent.role.trim()
+            || typeof agent.initial_task !== "string" || !agent.initial_task.trim()) {
+            throw new Error("Every agent requires a supported CLI, name, role and task.");
+          }
+          if (names.has(agent.name.toLowerCase())) throw new Error("Agent names must be distinct.");
+          names.add(agent.name.toLowerCase());
+        }
+        if (planItems !== undefined && (!Array.isArray(planItems) || planItems.some(item =>
+          !item || typeof item.label !== "string" || !item.label.trim()
+          || (item.agent_name !== undefined && !agents.some(agent => agent.name === item.agent_name))))) {
+          throw new Error("Plan items need a label and must name a team member when assigned.");
+        }
 
         // Detect available agents — check ALL before failing, report what IS available
         const unavailable: { name: string; type: string }[] = [];
@@ -717,7 +740,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
           const failedList = unavailable.map(u => `${u.name} (${u.type})`).join(", ");
           return {
             content: [{
-              type: "text" as const,
+              type: "text",
               text: `Cannot create team — the following agent CLIs are not installed: ${failedList}.\n\n${availableList}\n\nPlease adjust your team to only use available agent types, or install the missing CLIs.`,
             }],
           };
@@ -849,7 +872,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
 
         return {
           content: [{
-            type: "text" as const,
+            type: "text",
             text: [
               `Session "${sessionId}" created with ${launchedAgents.length} agents.${planSummary}`,
               "",
@@ -908,7 +931,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
           completionText = `\n\nCompletion: ${connectedAgents.length - needsWork.length}/${connectedAgents.length} agents approved. Still working: ${needsWork.map((a) => `${a.name} (${a.task_state})`).join(", ")}`;
         }
 
-        return { content: [{ type: "text" as const, text: display + eventText + blockedText + completionText }] };
+        return { content: [{ type: "text", text: display + eventText + blockedText + completionText }] };
       }
 
       // ---- broadcast_to_team ----
@@ -919,7 +942,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
           exclude_roles?: string[];
         };
         const result = await broadcastToTeam(session_id, message, brokerClient, exclude_roles);
-        return { content: [{ type: "text" as const, text: `Broadcast delivered to ${result.delivered_to} agents.` }] };
+        return { content: [{ type: "text", text: `Broadcast delivered to ${result.delivered_to} agents.` }] };
       }
 
       // ---- direct_agent ----
@@ -931,7 +954,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
         };
         const slot = await resolveTarget(session_id, target, brokerClient);
         if (!slot || !slot.peer_id) {
-          return { content: [{ type: "text" as const, text: `Could not find connected agent matching "${target}".` }] };
+          return { content: [{ type: "text", text: `Could not find connected agent matching "${target}".` }] };
         }
 
         await brokerClient.sendMessage({
@@ -942,7 +965,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
           session_id,
         });
 
-        return { content: [{ type: "text" as const, text: `Message sent to ${slot.display_name ?? `slot ${slot.id}`}.` }] };
+        return { content: [{ type: "text", text: `Message sent to ${slot.display_name ?? `slot ${slot.id}`}.` }] };
       }
 
       // ---- add_agent ----
@@ -959,7 +982,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
 
         const detection = await detectAgent(agent_type);
         if (!detection.available) {
-          return { content: [{ type: "text" as const, text: `Error: ${agent_type} CLI not found.` }] };
+          return { content: [{ type: "text", text: `Error: ${agent_type} CLI not found.` }] };
         }
 
         const session = await brokerClient.getSession(session_id);
@@ -983,7 +1006,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
 
         return {
           content: [{
-            type: "text" as const,
+            type: "text",
             text: `Added ${agentName} (${agent_type}) as ${role} in slot ${result.slotId} (PID ${result.pid}).`,
           }],
         };
@@ -994,7 +1017,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
         const { session_id, target } = args as { session_id: string; target: string };
         const slot = await resolveTarget(session_id, target, brokerClient);
         if (!slot) {
-          return { content: [{ type: "text" as const, text: `Could not find agent matching "${target}".` }] };
+          return { content: [{ type: "text", text: `Could not find agent matching "${target}".` }] };
         }
 
         // Release BEFORE stopping, so the exit handlers see "released" and skip auto-respawn
@@ -1027,7 +1050,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
           }
         }
 
-        return { content: [{ type: "text" as const, text: `Removed ${slot.display_name ?? `slot ${slot.id}`} from the session.` }] };
+        return { content: [{ type: "text", text: `Removed ${slot.display_name ?? `slot ${slot.id}`} from the session.` }] };
       }
 
       // ---- control_session ----
@@ -1039,7 +1062,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
           value?: number;
         };
         const result = await controlSession(session_id, action, brokerClient, target, value);
-        return { content: [{ type: "text" as const, text: result.message }] };
+        return { content: [{ type: "text", text: result.message }] };
       }
 
       // ---- adjust_guardrail ----
@@ -1057,12 +1080,12 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
             const icon = c.status === "triggered" ? "[!]" : c.status === "warning" ? "[?]" : "[ok]";
             return `${icon} ${c.message}`;
           });
-          return { content: [{ type: "text" as const, text: lines.join("\n") }] };
+          return { content: [{ type: "text", text: lines.join("\n") }] };
         }
 
         if (action === "update") {
           if (!guardrail_id || new_value === undefined) {
-            return { content: [{ type: "text" as const, text: "guardrail_id and new_value required for update." }] };
+            return { content: [{ type: "text", text: "guardrail_id and new_value required for update." }] };
           }
           const updated = await brokerClient.updateGuardrail({
             session_id,
@@ -1070,10 +1093,10 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
             new_value,
             changed_by: "orchestrator",
           });
-          return { content: [{ type: "text" as const, text: `Updated ${guardrail_id} to ${new_value} ${updated.unit}.` }] };
+          return { content: [{ type: "text", text: `Updated ${guardrail_id} to ${new_value} ${updated.unit}.` }] };
         }
 
-        return { content: [{ type: "text" as const, text: `Unknown guardrail action: ${action}` }] };
+        return { content: [{ type: "text", text: `Unknown guardrail action: ${action}` }] };
       }
 
       // ---- get_session_log ----
@@ -1089,7 +1112,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
           const to = m.to_slot_id !== null ? `slot ${m.to_slot_id}` : m.to_id;
           return `[${m.sent_at}] ${from} -> ${to} (${m.msg_type}): ${m.text.slice(0, 200)}`;
         });
-        return { content: [{ type: "text" as const, text: lines.length > 0 ? lines.join("\n") : "No messages found." }] };
+        return { content: [{ type: "text", text: lines.length > 0 ? lines.join("\n") : "No messages found." }] };
       }
 
       // ---- release_agent ----
@@ -1098,7 +1121,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
         const slot = await resolveTarget(session_id, target, brokerClient);
         if (!slot) {
           const slots = await brokerClient.listSlots(session_id);
-          return { content: [{ type: "text" as const, text: `Agent "${target}" not found. Available: ${slots.map(s => s.display_name || s.role || s.id).join(", ")}` }] };
+          return { content: [{ type: "text", text: `Agent "${target}" not found. Available: ${slots.map(s => s.display_name || s.role || s.id).join(", ")}` }] };
         }
         const result = await brokerClient.releaseAgent({
           session_id,
@@ -1107,7 +1130,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
           message,
         });
         return {
-          content: [{ type: "text" as const, text: `Released ${slot.display_name || slot.role || slot.id}. Task state: ${result.task_state}. Agent can now disconnect.` }],
+          content: [{ type: "text", text: `Released ${slot.display_name || slot.role || slot.id}. Task state: ${result.task_state}. Agent can now disconnect.` }],
         };
       }
 
@@ -1140,7 +1163,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
           }
         }
         return {
-          content: [{ type: "text" as const, text: `Released ${released} agent(s). All agents can now disconnect.` }],
+          content: [{ type: "text", text: `Released ${released} agent(s). All agents can now disconnect.` }],
         };
       }
 
@@ -1195,7 +1218,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
           : "";
         return {
           content: [{
-            type: "text" as const,
+            type: "text",
             text: (removed > 0
               ? `Cleaned up ${removed} dead slot(s): ${removedNames.join(", ")}`
               : `No dead slots found. All ${slots.length} slot(s) are active.`) + startingNote,
@@ -1244,7 +1267,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
 
         return {
           content: [{
-            type: "text" as const,
+            type: "text",
             text: `Session "${session_id}" ended. ${slots.length} agents stopped. Session archived.${prMessage}`,
           }],
         };
@@ -1263,12 +1286,12 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
 
         const result = await brokerClient.deleteSession(session_id);
         if (!result.ok) {
-          return { content: [{ type: "text" as const, text: `Session "${session_id}" not found.` }] };
+          return { content: [{ type: "text", text: `Session "${session_id}" not found.` }] };
         }
 
         return {
           content: [{
-            type: "text" as const,
+            type: "text",
             text: `Session "${session_id}" permanently deleted. Removed: ${result.deleted.slots} slot(s), ${result.deleted.messages} message(s), ${result.deleted.plans} plan(s).`,
           }],
         };
@@ -1285,7 +1308,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
           : allSessions;
 
         if (filtered.length === 0) {
-          return { content: [{ type: "text" as const, text: `No sessions found${status_filter ? ` with status "${status_filter}"` : ""}.` }] };
+          return { content: [{ type: "text", text: `No sessions found${status_filter ? ` with status "${status_filter}"` : ""}.` }] };
         }
 
         // Enrich each session with slot counts and plan progress
@@ -1318,7 +1341,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
 
         lines.push(`${filtered.length} session(s) found. Use resume_session to restart a paused/stopped session.`);
 
-        return { content: [{ type: "text" as const, text: lines.join("\n") }] };
+        return { content: [{ type: "text", text: lines.join("\n") }] };
       }
 
       // ---- resume_session ----
@@ -1329,7 +1352,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
         // Get session
         const session = await brokerClient.getSession(session_id);
         if (!session) {
-          return { content: [{ type: "text" as const, text: `Session "${session_id}" not found.` }] };
+          return { content: [{ type: "text", text: `Session "${session_id}" not found.` }] };
         }
 
         // Update session status to active
@@ -1358,7 +1381,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
           if (!activeProcesses.has(session_id)) {
             activeProcesses.set(session_id, new Map());
           }
-          return { content: [{ type: "text" as const, text: `Session "${session_id}" resumed (status → active). No disconnected agents to respawn. ${slots.filter((s: any) => s.status === "connected").length} agent(s) already online.` }] };
+          return { content: [{ type: "text", text: `Session "${session_id}" resumed (status → active). No disconnected agents to respawn. ${slots.filter((s: any) => s.status === "connected").length} agent(s) already online.` }] };
         }
 
         // Respawn each disconnected agent with rich handoff context
@@ -1484,29 +1507,29 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
         }
         lines.push(`\nDashboard launched. Use get_team_status to monitor progress.`);
 
-        return { content: [{ type: "text" as const, text: lines.join("\n") }] };
+        return { content: [{ type: "text", text: lines.join("\n") }] };
       }
 
       // ---- get_guide ----
       case "get_guide": {
         const { topic } = args as { topic?: string };
         if (!topic) {
-          return { content: [{ type: "text" as const, text: formatTopicList() }] };
+          return { content: [{ type: "text", text: formatTopicList() }] };
         }
         const content = getGuide(topic as GuideTopic);
         if (!content) {
-          return { content: [{ type: "text" as const, text: `Unknown topic "${topic}".\n\n${formatTopicList()}` }] };
+          return { content: [{ type: "text", text: `Unknown topic "${topic}".\n\n${formatTopicList()}` }] };
         }
-        return { content: [{ type: "text" as const, text: content }] };
+        return { content: [{ type: "text", text: content }] };
       }
 
       default:
-        return { content: [{ type: "text" as const, text: `Unknown tool: ${name}` }] };
+        return { content: [{ type: "text", text: `Unknown tool: ${name}` }] };
     }
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     log(LOG_PREFIX, `Tool error (${name}): ${errMsg}`);
-    return { content: [{ type: "text" as const, text: `Error: ${errMsg}` }], isError: true };
+    return { content: [{ type: "text", text: `Error: ${errMsg}` }], isError: true };
   }
 }
 
@@ -2008,7 +2031,7 @@ export async function launchPresetTeam(args: Record<string, unknown>): Promise<v
   if (!await broker.isAlive()) throw new Error("Start the broker before launching a team.");
   installShutdownHandlers();
   const result = await callOrchestratorTool({ name: "create_team", arguments: args });
-  const message = result.content.map(item => item.text).join("\n");
+  const message = result.content.map(item => item.type === "text" ? item.text : "").join("\n");
   if (result.isError || !activeSessions.size) throw new Error(message);
   console.log(message);
   console.log("Keep this terminal open while the team runs. Press Ctrl+C to stop its agents.");
