@@ -340,7 +340,8 @@ export async function runCli(args: string[]): Promise<void> {
     }
 
     case "orchestrator": {
-      await import("../orchestrator/orchestrator-server.ts");
+      const { startOrchestrator } = await import("../orchestrator/orchestrator-server.ts");
+      await startOrchestrator();
       break;
     }
 

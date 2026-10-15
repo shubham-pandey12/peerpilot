@@ -680,8 +680,7 @@ Each agent receives role-specific best practices, tool discovery hints, and comp
 }));
 
 // Tool implementations
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const { name, arguments: args } = request.params;
+async function callOrchestratorTool({ name, arguments: args }: { name: string; arguments?: Record<string, unknown> }) {
   const brokerClient = new BrokerClient(BROKER_URL);
 
   try {
@@ -718,7 +717,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           const failedList = unavailable.map(u => `${u.name} (${u.type})`).join(", ");
           return {
             content: [{
-              type: "text",
+              type: "text" as const,
               text: `Cannot create team — the following agent CLIs are not installed: ${failedList}.\n\n${availableList}\n\nPlease adjust your team to only use available agent types, or install the missing CLIs.`,
             }],
           };
@@ -850,7 +849,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: [
               `Session "${sessionId}" created with ${launchedAgents.length} agents.${planSummary}`,
               "",
@@ -909,7 +908,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           completionText = `\n\nCompletion: ${connectedAgents.length - needsWork.length}/${connectedAgents.length} agents approved. Still working: ${needsWork.map((a) => `${a.name} (${a.task_state})`).join(", ")}`;
         }
 
-        return { content: [{ type: "text", text: display + eventText + blockedText + completionText }] };
+        return { content: [{ type: "text" as const, text: display + eventText + blockedText + completionText }] };
       }
 
       // ---- broadcast_to_team ----
@@ -920,7 +919,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           exclude_roles?: string[];
         };
         const result = await broadcastToTeam(session_id, message, brokerClient, exclude_roles);
-        return { content: [{ type: "text", text: `Broadcast delivered to ${result.delivered_to} agents.` }] };
+        return { content: [{ type: "text" as const, text: `Broadcast delivered to ${result.delivered_to} agents.` }] };
       }
 
       // ---- direct_agent ----
@@ -932,7 +931,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         };
         const slot = await resolveTarget(session_id, target, brokerClient);
         if (!slot || !slot.peer_id) {
-          return { content: [{ type: "text", text: `Could not find connected agent matching "${target}".` }] };
+          return { content: [{ type: "text" as const, text: `Could not find connected agent matching "${target}".` }] };
         }
 
         await brokerClient.sendMessage({
@@ -943,7 +942,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           session_id,
         });
 
-        return { content: [{ type: "text", text: `Message sent to ${slot.display_name ?? `slot ${slot.id}`}.` }] };
+        return { content: [{ type: "text" as const, text: `Message sent to ${slot.display_name ?? `slot ${slot.id}`}.` }] };
       }
 
       // ---- add_agent ----
@@ -960,7 +959,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         const detection = await detectAgent(agent_type);
         if (!detection.available) {
-          return { content: [{ type: "text", text: `Error: ${agent_type} CLI not found.` }] };
+          return { content: [{ type: "text" as const, text: `Error: ${agent_type} CLI not found.` }] };
         }
 
         const session = await brokerClient.getSession(session_id);
@@ -984,7 +983,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: `Added ${agentName} (${agent_type}) as ${role} in slot ${result.slotId} (PID ${result.pid}).`,
           }],
         };
@@ -995,7 +994,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { session_id, target } = args as { session_id: string; target: string };
         const slot = await resolveTarget(session_id, target, brokerClient);
         if (!slot) {
-          return { content: [{ type: "text", text: `Could not find agent matching "${target}".` }] };
+          return { content: [{ type: "text" as const, text: `Could not find agent matching "${target}".` }] };
         }
 
         // Release BEFORE stopping, so the exit handlers see "released" and skip auto-respawn
@@ -1028,7 +1027,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           }
         }
 
-        return { content: [{ type: "text", text: `Removed ${slot.display_name ?? `slot ${slot.id}`} from the session.` }] };
+        return { content: [{ type: "text" as const, text: `Removed ${slot.display_name ?? `slot ${slot.id}`} from the session.` }] };
       }
 
       // ---- control_session ----
@@ -1040,7 +1039,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           value?: number;
         };
         const result = await controlSession(session_id, action, brokerClient, target, value);
-        return { content: [{ type: "text", text: result.message }] };
+        return { content: [{ type: "text" as const, text: result.message }] };
       }
 
       // ---- adjust_guardrail ----
@@ -1058,12 +1057,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             const icon = c.status === "triggered" ? "[!]" : c.status === "warning" ? "[?]" : "[ok]";
             return `${icon} ${c.message}`;
           });
-          return { content: [{ type: "text", text: lines.join("\n") }] };
+          return { content: [{ type: "text" as const, text: lines.join("\n") }] };
         }
 
         if (action === "update") {
           if (!guardrail_id || new_value === undefined) {
-            return { content: [{ type: "text", text: "guardrail_id and new_value required for update." }] };
+            return { content: [{ type: "text" as const, text: "guardrail_id and new_value required for update." }] };
           }
           const updated = await brokerClient.updateGuardrail({
             session_id,
@@ -1071,10 +1070,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             new_value,
             changed_by: "orchestrator",
           });
-          return { content: [{ type: "text", text: `Updated ${guardrail_id} to ${new_value} ${updated.unit}.` }] };
+          return { content: [{ type: "text" as const, text: `Updated ${guardrail_id} to ${new_value} ${updated.unit}.` }] };
         }
 
-        return { content: [{ type: "text", text: `Unknown guardrail action: ${action}` }] };
+        return { content: [{ type: "text" as const, text: `Unknown guardrail action: ${action}` }] };
       }
 
       // ---- get_session_log ----
@@ -1090,7 +1089,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           const to = m.to_slot_id !== null ? `slot ${m.to_slot_id}` : m.to_id;
           return `[${m.sent_at}] ${from} -> ${to} (${m.msg_type}): ${m.text.slice(0, 200)}`;
         });
-        return { content: [{ type: "text", text: lines.length > 0 ? lines.join("\n") : "No messages found." }] };
+        return { content: [{ type: "text" as const, text: lines.length > 0 ? lines.join("\n") : "No messages found." }] };
       }
 
       // ---- release_agent ----
@@ -1099,7 +1098,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const slot = await resolveTarget(session_id, target, brokerClient);
         if (!slot) {
           const slots = await brokerClient.listSlots(session_id);
-          return { content: [{ type: "text", text: `Agent "${target}" not found. Available: ${slots.map(s => s.display_name || s.role || s.id).join(", ")}` }] };
+          return { content: [{ type: "text" as const, text: `Agent "${target}" not found. Available: ${slots.map(s => s.display_name || s.role || s.id).join(", ")}` }] };
         }
         const result = await brokerClient.releaseAgent({
           session_id,
@@ -1108,7 +1107,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           message,
         });
         return {
-          content: [{ type: "text", text: `Released ${slot.display_name || slot.role || slot.id}. Task state: ${result.task_state}. Agent can now disconnect.` }],
+          content: [{ type: "text" as const, text: `Released ${slot.display_name || slot.role || slot.id}. Task state: ${result.task_state}. Agent can now disconnect.` }],
         };
       }
 
@@ -1141,7 +1140,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           }
         }
         return {
-          content: [{ type: "text", text: `Released ${released} agent(s). All agents can now disconnect.` }],
+          content: [{ type: "text" as const, text: `Released ${released} agent(s). All agents can now disconnect.` }],
         };
       }
 
@@ -1196,7 +1195,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           : "";
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: (removed > 0
               ? `Cleaned up ${removed} dead slot(s): ${removedNames.join(", ")}`
               : `No dead slots found. All ${slots.length} slot(s) are active.`) + startingNote,
@@ -1245,7 +1244,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: `Session "${session_id}" ended. ${slots.length} agents stopped. Session archived.${prMessage}`,
           }],
         };
@@ -1264,12 +1263,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         const result = await brokerClient.deleteSession(session_id);
         if (!result.ok) {
-          return { content: [{ type: "text", text: `Session "${session_id}" not found.` }] };
+          return { content: [{ type: "text" as const, text: `Session "${session_id}" not found.` }] };
         }
 
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: `Session "${session_id}" permanently deleted. Removed: ${result.deleted.slots} slot(s), ${result.deleted.messages} message(s), ${result.deleted.plans} plan(s).`,
           }],
         };
@@ -1286,7 +1285,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           : allSessions;
 
         if (filtered.length === 0) {
-          return { content: [{ type: "text", text: `No sessions found${status_filter ? ` with status "${status_filter}"` : ""}.` }] };
+          return { content: [{ type: "text" as const, text: `No sessions found${status_filter ? ` with status "${status_filter}"` : ""}.` }] };
         }
 
         // Enrich each session with slot counts and plan progress
@@ -1319,7 +1318,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         lines.push(`${filtered.length} session(s) found. Use resume_session to restart a paused/stopped session.`);
 
-        return { content: [{ type: "text", text: lines.join("\n") }] };
+        return { content: [{ type: "text" as const, text: lines.join("\n") }] };
       }
 
       // ---- resume_session ----
@@ -1330,7 +1329,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         // Get session
         const session = await brokerClient.getSession(session_id);
         if (!session) {
-          return { content: [{ type: "text", text: `Session "${session_id}" not found.` }] };
+          return { content: [{ type: "text" as const, text: `Session "${session_id}" not found.` }] };
         }
 
         // Update session status to active
@@ -1359,7 +1358,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           if (!activeProcesses.has(session_id)) {
             activeProcesses.set(session_id, new Map());
           }
-          return { content: [{ type: "text", text: `Session "${session_id}" resumed (status → active). No disconnected agents to respawn. ${slots.filter((s: any) => s.status === "connected").length} agent(s) already online.` }] };
+          return { content: [{ type: "text" as const, text: `Session "${session_id}" resumed (status → active). No disconnected agents to respawn. ${slots.filter((s: any) => s.status === "connected").length} agent(s) already online.` }] };
         }
 
         // Respawn each disconnected agent with rich handoff context
@@ -1485,31 +1484,33 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         }
         lines.push(`\nDashboard launched. Use get_team_status to monitor progress.`);
 
-        return { content: [{ type: "text", text: lines.join("\n") }] };
+        return { content: [{ type: "text" as const, text: lines.join("\n") }] };
       }
 
       // ---- get_guide ----
       case "get_guide": {
         const { topic } = args as { topic?: string };
         if (!topic) {
-          return { content: [{ type: "text", text: formatTopicList() }] };
+          return { content: [{ type: "text" as const, text: formatTopicList() }] };
         }
         const content = getGuide(topic as GuideTopic);
         if (!content) {
-          return { content: [{ type: "text", text: `Unknown topic "${topic}".\n\n${formatTopicList()}` }] };
+          return { content: [{ type: "text" as const, text: `Unknown topic "${topic}".\n\n${formatTopicList()}` }] };
         }
-        return { content: [{ type: "text", text: content }] };
+        return { content: [{ type: "text" as const, text: content }] };
       }
 
       default:
-        return { content: [{ type: "text", text: `Unknown tool: ${name}` }] };
+        return { content: [{ type: "text" as const, text: `Unknown tool: ${name}` }] };
     }
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     log(LOG_PREFIX, `Tool error (${name}): ${errMsg}`);
-    return { content: [{ type: "text", text: `Error: ${errMsg}` }], isError: true };
+    return { content: [{ type: "text" as const, text: `Error: ${errMsg}` }], isError: true };
   }
-});
+}
+
+server.setRequestHandler(CallToolRequestSchema, request => callOrchestratorTool(request.params));
 
 // --- Background loops ---
 
@@ -1970,7 +1971,8 @@ function startBackgroundLoops(brokerClient: BrokerClient): void {
 
 // --- Main ---
 
-async function main(): Promise<void> {
+export async function startOrchestrator(): Promise<void> {
+  installShutdownHandlers();
   const brokerClient = new BrokerClient(BROKER_URL);
 
   // Ensure broker is running
@@ -1986,11 +1988,6 @@ async function main(): Promise<void> {
   log(LOG_PREFIX, "Orchestrator MCP server running on stdio");
 }
 
-main().catch((err) => {
-  console.error(`[orchestrator] Fatal: ${err}`);
-  process.exit(1);
-});
-
 // --- Graceful shutdown: kill all managed agent processes ---
 function shutdownOrchestrator() {
   log(LOG_PREFIX, "Shutting down — killing all managed agent processes");
@@ -2001,5 +1998,28 @@ function shutdownOrchestrator() {
   process.exit(0);
 }
 
-process.on("SIGINT", shutdownOrchestrator);
-process.on("SIGTERM", shutdownOrchestrator);
+function installShutdownHandlers() {
+  process.once("SIGINT", shutdownOrchestrator);
+  process.once("SIGTERM", shutdownOrchestrator);
+}
+
+export async function launchPresetTeam(args: Record<string, unknown>): Promise<void> {
+  const broker = new BrokerClient(BROKER_URL);
+  if (!await broker.isAlive()) throw new Error("Start the broker before launching a team.");
+  installShutdownHandlers();
+  const result = await callOrchestratorTool({ name: "create_team", arguments: args });
+  const message = result.content.map(item => item.text).join("\n");
+  if (result.isError || !activeSessions.size) throw new Error(message);
+  console.log(message);
+  console.log("Keep this terminal open while the team runs. Press Ctrl+C to stop its agents.");
+  startBackgroundLoops(broker);
+  while (activeSessions.size) await Bun.sleep(500);
+  process.exit(0);
+}
+
+if (import.meta.main) {
+  startOrchestrator().catch(err => {
+    console.error("[orchestrator] Fatal:", err);
+    process.exitCode = 1;
+  });
+}
