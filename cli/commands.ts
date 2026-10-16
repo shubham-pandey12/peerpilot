@@ -133,6 +133,7 @@ Usage: multiagents <command> [options]
 Commands:
   setup                           Interactive setup wizard (run first!)
   dashboard [session-id]          TUI dashboard for monitoring
+  team <save|preview|launch>      Save, review or launch an engineer/reviewer team
   session <subcommand>            Manage sessions (create/list/resume/pause/archive/delete/export)
   send <target> <message>         Send message to an agent
   peers                           List connected agents
@@ -336,6 +337,12 @@ export async function runCli(args: string[]): Promise<void> {
       const portIdx = args.indexOf("--port");
       if (portIdx !== -1 && args[portIdx + 1]) process.env.MULTIAGENTS_PORT = args[portIdx + 1];
       await import("../server.ts");
+      break;
+    }
+
+    case "team": {
+      const { teamCommand } = await import("./team.ts");
+      await teamCommand(args.slice(1));
       break;
     }
 
