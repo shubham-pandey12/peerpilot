@@ -7,6 +7,7 @@
 // ============================================================================
 
 import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
@@ -681,18 +682,19 @@ Each agent receives role-specific best practices, tool discovery hints, and comp
 }));
 
 // Tool implementations
-async function callOrchestratorTool({ name, arguments: args }: { name: string; arguments?: Record<string, unknown> }): Promise<CallToolResult> {
+async function callOrchestratorTool({ name, arguments: args }: { name: string; arguments?: Record<string, unknown> }, signal?: AbortSignal): Promise<CallToolResult> {
   const brokerClient = new BrokerClient(BROKER_URL);
 
   try {
     switch (name) {
       // ---- create_team ----
       case "create_team": {
-        const { project_dir, session_name, agents, plan: planItems } = args as {
+        const { project_dir, session_name, agents, plan: planItems, launch_key } = args as {
           project_dir: string;
           session_name: string;
           agents: AgentLaunchConfig[];
           plan?: { label: string; agent_name?: string }[];
+          launch_key?: string;
         };
 
         if (typeof project_dir !== "string" || !project_dir.trim()
@@ -716,6 +718,28 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
           || (item.agent_name !== undefined && !agents.some(agent => agent.name === item.agent_name))))) {
           throw new Error("Plan items need a label and must name a team member when assigned.");
         }
+
+        const digest = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
+        const fingerprint = launch_key ? digest([project_dir, session_name, agents, planItems]) : null;
+        const requestedId = launch_key ? slugify(session_name) + "-" + digest([project_dir, launch_key]).slice(0, 16) : null;
+        const existingLaunch = async () => {
+          const session = (await brokerClient.listSessions()).find(item => item.id === requestedId);
+          if (!session) return null;
+          const launch = JSON.parse(session.config).peerpilot_launch;
+          if (launch?.fingerprint !== fingerprint) throw new Error("This launch key is already used for a different team.");
+          if (launch.state !== "ready") {
+            throw new Error("Launch " + session.id + " is still in progress or was interrupted. Inspect the session before retrying.");
+          }
+          return {
+            content: [{ type: "text" as const, text: 'Team already launched in session "' + session.id + '".' }],
+            structuredContent: { session_id: session.id, already_launched: true },
+          };
+        };
+        if (requestedId) {
+          const existing = await existingLaunch();
+          if (existing) return existing;
+        }
+        signal?.throwIfAborted();
 
         // Detect available agents — check ALL before failing, report what IS available
         const unavailable: { name: string; type: string }[] = [];
@@ -747,8 +771,8 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
         }
 
         // Generate unique session ID — check existing sessions to avoid collisions
-        let sessionId = slugify(session_name);
-        try {
+        let sessionId = requestedId ?? slugify(session_name);
+        if (!requestedId) try {
           const existing = await brokerClient.listSessions();
           const existingIds = new Set(existing.map((s: any) => s.id));
           if (existingIds.has(sessionId)) {
@@ -775,117 +799,141 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
           } catch { /* git not installed — session still works without it */ }
         }
 
-        // Create session in broker
-        await brokerClient.createSession({
-          id: sessionId,
-          name: session_name,
-          project_dir,
-          git_root: gitRoot,
-        });
-
-        const sessionProcs = new Map<number, Subprocess>();
-        activeProcesses.set(sessionId, sessionProcs);
-        activeSessions.set(sessionId, { projectDir: project_dir });
-
-        // Launch each agent with staggered delays to prevent race conditions.
-        // Codex agents share a global skills directory (~/.codex/system-skills/)
-        // that gets corrupted when multiple instances initialize simultaneously.
-        // Gemini via npx can also race on package caching.
-        const launchedAgents: { name: string; slot_id: number; pid: number }[] = [];
-        const launchedTypes = new Set<string>();
-        for (const agentCfg of agents) {
-          // Stagger if we've already launched an agent of this type
-          if (launchedTypes.has(agentCfg.agent_type)) {
-            await new Promise((r) => setTimeout(r, 3000));
-          }
-          launchedTypes.add(agentCfg.agent_type);
-
-          const result = await launchAgent(sessionId, project_dir, agentCfg, brokerClient);
-          trackLaunch(sessionId, result.slotId, result, brokerClient);
-
-          // Announce to previously launched agents
-          const slot = await brokerClient.getSlot(result.slotId);
-          await announceNewMember(sessionId, slot, agentCfg, brokerClient);
-
-          launchedAgents.push({
-            name: agentCfg.name,
-            slot_id: result.slotId,
-            pid: result.pid,
+        signal?.throwIfAborted();
+        try {
+          await brokerClient.createSession({
+            id: sessionId, name: session_name, project_dir, git_root: gitRoot,
+            config: requestedId ? { peerpilot_launch: { fingerprint, state: "launching" } } : undefined,
           });
+        } catch (error) {
+          // The broker enforces uniqueness across orchestrator processes.
+          if (requestedId) {
+            const existing = await existingLaunch();
+            if (existing) return existing;
+          }
+          throw error;
         }
 
-        // Create plan if provided, then broadcast to each agent with their assigned items
-        let planSummary = "";
-        if (planItems && planItems.length > 0) {
-          const slotByName = new Map(launchedAgents.map((a) => [a.name, a.slot_id]));
-          const lastAgentSlot = launchedAgents[launchedAgents.length - 1]?.slot_id;
+        try {
+          const sessionProcs = new Map<number, Subprocess>();
+          activeProcesses.set(sessionId, sessionProcs);
+          activeSessions.set(sessionId, { projectDir: project_dir });
 
-          // Every plan item MUST have an assignee — unassigned items go to
-          // the last agent in the list (responsible for final verification)
-          const items = planItems.map((item) => {
-            const resolved = item.agent_name ? slotByName.get(item.agent_name) : undefined;
-            return {
-              label: item.label,
-              assigned_to_slot: resolved ?? lastAgentSlot,
-            };
-          });
-          await brokerClient.createPlan({
-            session_id: sessionId,
-            title: session_name,
-            items,
-          });
-
-          // Fetch the created plan to get actual item IDs
-          const plan = await brokerClient.getPlan(sessionId);
-          if (plan?.items) {
-            // Send each agent their personalized plan context
-            for (const agent of launchedAgents) {
-              const myItems = plan.items.filter((i: any) => i.assigned_to_slot === agent.slot_id);
-              if (myItems.length === 0) continue;
-
-              const slot = await brokerClient.getSlot(agent.slot_id);
-              if (!slot?.peer_id) continue;
-
-              const itemLines = myItems.map((i: any) =>
-                `  [ ] #${i.id}: ${i.label}`
-              ).join("\n");
-
-              await brokerClient.sendMessage({
-                from_id: "orchestrator",
-                to_id: slot.peer_id,
-                text: `PLAN — Your assigned items:\n${itemLines}\n\nAs you complete each item, call: update_plan({item_id: <ID>, status: "done"}).\nCall get_plan to see the full plan anytime.`,
-                msg_type: "system",
-                session_id: sessionId,
-              });
+          // Launch each agent with staggered delays to prevent race conditions.
+          // Codex agents share a global skills directory (~/.codex/system-skills/)
+          // that gets corrupted when multiple instances initialize simultaneously.
+          // Gemini via npx can also race on package caching.
+          const launchedAgents: { name: string; slot_id: number; pid: number }[] = [];
+          const launchedTypes = new Set<string>();
+          for (const agentCfg of agents) {
+            // Stagger if we've already launched an agent of this type
+            if (launchedTypes.has(agentCfg.agent_type)) {
+              await new Promise((r) => setTimeout(r, 3000));
             }
+            launchedTypes.add(agentCfg.agent_type);
+            signal?.throwIfAborted();
+
+            const result = await launchAgent(sessionId, project_dir, agentCfg, brokerClient);
+            trackLaunch(sessionId, result.slotId, result, brokerClient);
+            signal?.throwIfAborted();
+
+            // Announce to previously launched agents
+            const slot = await brokerClient.getSlot(result.slotId);
+            await announceNewMember(sessionId, slot, agentCfg, brokerClient);
+
+            launchedAgents.push({
+              name: agentCfg.name,
+              slot_id: result.slotId,
+              pid: result.pid,
+            });
           }
 
-          planSummary = `\nPlan: ${planItems.length} items tracked.`;
+          // Create plan if provided, then broadcast to each agent with their assigned items
+          let planSummary = "";
+          if (planItems && planItems.length > 0) {
+            const slotByName = new Map(launchedAgents.map((a) => [a.name, a.slot_id]));
+            const lastAgentSlot = launchedAgents[launchedAgents.length - 1]?.slot_id;
+
+            // Every plan item MUST have an assignee — unassigned items go to
+            // the last agent in the list (responsible for final verification)
+            const items = planItems.map((item) => {
+              const resolved = item.agent_name ? slotByName.get(item.agent_name) : undefined;
+              return {
+                label: item.label,
+                assigned_to_slot: resolved ?? lastAgentSlot,
+              };
+            });
+            await brokerClient.createPlan({
+              session_id: sessionId,
+              title: session_name,
+              items,
+            });
+
+            // Fetch the created plan to get actual item IDs
+            const plan = await brokerClient.getPlan(sessionId);
+            if (plan?.items) {
+              // Send each agent their personalized plan context
+              for (const agent of launchedAgents) {
+                const myItems = plan.items.filter((i: any) => i.assigned_to_slot === agent.slot_id);
+                if (myItems.length === 0) continue;
+
+                const slot = await brokerClient.getSlot(agent.slot_id);
+                if (!slot?.peer_id) continue;
+
+                const itemLines = myItems.map((i: any) =>
+                  `  [ ] #${i.id}: ${i.label}`
+                ).join("\n");
+
+                await brokerClient.sendMessage({
+                  from_id: "orchestrator",
+                  to_id: slot.peer_id,
+                  text: `PLAN — Your assigned items:\n${itemLines}\n\nAs you complete each item, call: update_plan({item_id: <ID>, status: "done"}).\nCall get_plan to see the full plan anytime.`,
+                  msg_type: "system",
+                  session_id: sessionId,
+                });
+              }
+            }
+
+            planSummary = `\nPlan: ${planItems.length} items tracked.`;
+          }
+
+          const status = await getTeamStatus(sessionId, brokerClient);
+          const display = formatTeamStatusForDisplay(status);
+
+          signal?.throwIfAborted();
+          if (requestedId) {
+            await brokerClient.updateSession({ id: sessionId, config: { peerpilot_launch: { fingerprint, state: "ready" } } });
+          }
+          // Auto-launch dashboards (TUI in terminal + web in browser)
+          launchDashboard(sessionId, project_dir);
+          launchWebDashboard(sessionId, project_dir);
+
+          return {
+            content: [{
+              type: "text",
+              text: [
+                `Session "${sessionId}" created with ${launchedAgents.length} agents.${planSummary}`,
+                "",
+                display,
+                "",
+                "IMPORTANT: Agents take 15-60 seconds to start up (loading MCP servers, connecting to broker).",
+                "They will show as 'starting' until they register. This is NORMAL — do NOT call cleanup_dead_slots",
+                "or assume agents have crashed. Wait at least 60 seconds before checking status.",
+                "",
+                `Dashboard launched — run \`multiagents dashboard ${sessionId}\` to reopen.`,
+              ].join("\n"),
+            }],
+          };
+        } catch (error) {
+          stopSession(sessionId);
+          try {
+            await brokerClient.deleteSession(sessionId);
+          } catch (cleanupError) {
+            throw new Error("Launch failed and session " + sessionId + " could not be removed: "
+              + String(error) + "; cleanup: " + String(cleanupError));
+          }
+          throw error;
         }
-
-        const status = await getTeamStatus(sessionId, brokerClient);
-        const display = formatTeamStatusForDisplay(status);
-
-        // Auto-launch dashboards (TUI in terminal + web in browser)
-        launchDashboard(sessionId, project_dir);
-        launchWebDashboard(sessionId, project_dir);
-
-        return {
-          content: [{
-            type: "text",
-            text: [
-              `Session "${sessionId}" created with ${launchedAgents.length} agents.${planSummary}`,
-              "",
-              display,
-              "",
-              "IMPORTANT: Agents take 15-60 seconds to start up (loading MCP servers, connecting to broker).",
-              "They will show as 'starting' until they register. This is NORMAL — do NOT call cleanup_dead_slots",
-              "or assume agents have crashed. Wait at least 60 seconds before checking status.",
-              "",
-              `Dashboard launched — run \`multiagents dashboard ${sessionId}\` to reopen.`,
-            ].join("\n"),
-          }],
-        };
       }
 
       // ---- get_team_status ----
@@ -2029,11 +2077,19 @@ function installShutdownHandlers() {
 export async function launchPresetTeam(args: Record<string, unknown>): Promise<void> {
   const broker = new BrokerClient(BROKER_URL);
   if (!await broker.isAlive()) throw new Error("Start the broker before launching a team.");
-  installShutdownHandlers();
-  const result = await callOrchestratorTool({ name: "create_team", arguments: args });
+  const controller = new AbortController();
+  const interrupt = () => controller.abort(new Error("Team launch interrupted."));
+  process.once("SIGINT", interrupt);
+  process.once("SIGTERM", interrupt);
+  const result = await callOrchestratorTool({ name: "create_team", arguments: args }, controller.signal).finally(() => {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", interrupt);
+  });
   const message = result.content.map(item => item.type === "text" ? item.text : "").join("\n");
-  if (result.isError || !activeSessions.size) throw new Error(message);
+  if (result.isError || (!activeSessions.size && !result.structuredContent?.already_launched)) throw new Error(message);
   console.log(message);
+  if (result.structuredContent?.already_launched) return;
+  installShutdownHandlers();
   console.log("Keep this terminal open while the team runs. Press Ctrl+C to stop its agents.");
   startBackgroundLoops(broker);
   while (activeSessions.size) await Bun.sleep(500);
