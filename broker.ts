@@ -1234,6 +1234,25 @@ function handleGetPlan(body: { session_id: string }) {
   return { plan, items, completion };
 }
 
+function handleAssignPlanItem(body: { session_id: string; item_id: number; assigned_to_slot: number | null }): Response {
+  const { session_id, item_id, assigned_to_slot } = body;
+  if (typeof session_id !== "string" || !session_id || !Number.isSafeInteger(item_id) || (assigned_to_slot !== null && !Number.isSafeInteger(assigned_to_slot))) {
+    return Response.json({ error: "A session, task and valid assignee are required" }, { status: 400 });
+  }
+  const item = db.query(
+    "SELECT pi.id FROM plan_items pi JOIN plans p ON p.id = pi.plan_id WHERE pi.id = ? AND p.session_id = ?",
+  ).get(item_id, session_id);
+  if (!item) return Response.json({ error: "Task not found in this session" }, { status: 404 });
+  if (assigned_to_slot !== null && !db.query("SELECT id FROM slots WHERE id = ? AND session_id = ?").get(assigned_to_slot, session_id)) {
+    return Response.json({ error: "Assignee not found in this session" }, { status: 404 });
+  }
+  db.transaction(() => {
+    db.run("UPDATE plan_items SET assigned_to_slot = ? WHERE id = ?", [assigned_to_slot, item_id]);
+    db.run("UPDATE plans SET updated_at = ? WHERE id = (SELECT plan_id FROM plan_items WHERE id = ?)", [Date.now(), item_id]);
+  })();
+  return Response.json(handleGetPlan({ session_id }));
+}
+
 function handleUpdatePlanItem(body: { item_id: number; status: string; session_id?: string }) {
   const now = Date.now();
   const completedAt = body.status === "done" ? now : null;
@@ -1454,6 +1473,8 @@ Bun.serve({
           return Response.json(handleCreatePlan(body as CreatePlanRequest));
         case "/plan/get":
           return Response.json(handleGetPlan(body as { session_id: string }));
+        case "/plan/assign-item":
+          return handleAssignPlanItem(body as Parameters<typeof handleAssignPlanItem>[0]);
         case "/plan/update-item":
           return Response.json(handleUpdatePlanItem(body as { item_id: number; status: string; session_id?: string }));
 

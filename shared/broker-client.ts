@@ -248,6 +248,10 @@ export class BrokerClient {
     return this.post("/plan/get", { session_id: sessionId });
   }
 
+  assignPlanItem(req: { session_id: string; item_id: number; assigned_to_slot: number | null }): Promise<PlanState> {
+    return this.post("/plan/assign-item", req);
+  }
+
   updatePlanItem(req: { item_id: number; status: string; session_id?: string }): Promise<PlanState | { ok: boolean }> {
     return this.post("/plan/update-item", req);
   }
