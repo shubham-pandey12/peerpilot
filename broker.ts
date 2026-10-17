@@ -1253,25 +1253,25 @@ function handleAssignPlanItem(body: { session_id: string; item_id: number; assig
   return Response.json(handleGetPlan({ session_id }));
 }
 
-function handleUpdatePlanItem(body: { item_id: number; status: string; session_id?: string }) {
-  const now = Date.now();
-  const completedAt = body.status === "done" ? now : null;
-  db.run(
-    "UPDATE plan_items SET status = ?, completed_at = ? WHERE id = ?",
-    [body.status, completedAt, body.item_id],
-  );
-
-  // Update the plan's updated_at timestamp
-  const item = db.query("SELECT plan_id FROM plan_items WHERE id = ?").get(body.item_id) as any;
-  if (item) {
-    db.run("UPDATE plans SET updated_at = ? WHERE id = ?", [now, item.plan_id]);
+function handleUpdatePlanItem(body: { item_id: number; status: string; session_id?: string }): Response {
+  if (!Number.isSafeInteger(body.item_id) || !["pending", "in_progress", "done", "blocked"].includes(body.status)) {
+    return Response.json({ error: "A valid task id and status are required" }, { status: 400 });
   }
-
-  // If session_id provided, return full plan state
-  if (body.session_id) {
-    return handleGetPlan({ session_id: body.session_id });
+  const item = db.query(
+    "SELECT pi.plan_id, p.session_id, pi.status FROM plan_items pi JOIN plans p ON p.id = pi.plan_id WHERE pi.id = ?",
+  ).get(body.item_id) as { plan_id: number; session_id: string; status: string } | null;
+  if (!item || (body.session_id !== undefined && item.session_id !== body.session_id)) {
+    return Response.json({ error: "Task not found in this session" }, { status: 404 });
   }
-  return { ok: true };
+  if (item.status !== body.status) {
+    const now = Date.now();
+    db.transaction(() => {
+      db.run("UPDATE plan_items SET status = ?, completed_at = ? WHERE id = ?",
+        [body.status, body.status === "done" ? now : null, body.item_id]);
+      db.run("UPDATE plans SET updated_at = ? WHERE id = ?", [now, item.plan_id]);
+    })();
+  }
+  return Response.json(body.session_id ? handleGetPlan({ session_id: body.session_id }) : { ok: true });
 }
 
 // --- Message log ---
@@ -1476,7 +1476,7 @@ Bun.serve({
         case "/plan/assign-item":
           return handleAssignPlanItem(body as Parameters<typeof handleAssignPlanItem>[0]);
         case "/plan/update-item":
-          return Response.json(handleUpdatePlanItem(body as { item_id: number; status: string; session_id?: string }));
+          return handleUpdatePlanItem(body as Parameters<typeof handleUpdatePlanItem>[0]);
 
         // --- Message log ---
         case "/message-log":
