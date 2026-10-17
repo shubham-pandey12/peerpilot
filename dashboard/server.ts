@@ -271,6 +271,22 @@ const server = Bun.serve({
       }
     }
 
+    // Keep mutation responses scoped to the session explicitly shown in the browser.
+    if (req.method === "POST" && (url.pathname === "/api/plan/assign-item" || url.pathname === "/api/plan/update-item")) {
+      const body = await req.json().catch(() => null) as { session_id?: unknown } | null;
+      if (typeof body?.session_id !== "string" || !body.session_id) {
+        return Response.json({ error: "Session id required" }, { status: 400 });
+      }
+      try {
+        return await fetch(BROKER_URL + url.pathname.slice(4), {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
+        });
+      } catch {
+        return Response.json({ error: "Broker is unavailable" }, { status: 503 });
+      }
+    }
+
     // API: guardrail adjust
     if (url.pathname === "/api/guardrail" && req.method === "POST") {
       const body = await req.json() as { session_id: string; guardrail_id: string; value: number; reason?: string };
