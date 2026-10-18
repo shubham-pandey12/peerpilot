@@ -1503,33 +1503,43 @@ Bun.serve({
           const thisSlot = reviewSlotForPeer(peer_id, session_id);
           if (!thisSlot) return Response.json({ error: "Peer has no slot in this session" }, { status: 404 });
 
-          db.run("UPDATE peers SET summary = ? WHERE id = ?", [summary, peer_id]);
-
-          const allSlots = db.query("SELECT * FROM slots WHERE session_id = ? AND id != ?").all(session_id, thisSlot.id) as Slot[];
-
-          // Reviewers/QA auto-approve on signal_done — they don't need external review.
-          const isReviewerRole = thisSlot.role && /qa|review|test|lead/i.test(thisSlot.role);
-          const newTaskState = isReviewerRole ? "approved" : "done_pending_review";
-          db.run("UPDATE slots SET task_state = ? WHERE id = ?", [newTaskState, thisSlot.id]);
-
-          let notifiedCount = 0;
-          for (const targetSlot of allSlots) {
-            // Notify connected peers AND driver-managed slots (no peer_id but status=connected)
-            if (targetSlot.status === "connected") {
-              const isReviewerLike = targetSlot.role && /qa|review|test|lead/i.test(targetSlot.role);
-              const msgType = isReviewerLike ? "review_request" : "task_complete";
-              const toId = targetSlot.peer_id ?? `__slot_${targetSlot.id}__`;
-              db.run(
-                "INSERT INTO messages (session_id, from_id, from_slot_id, to_id, to_slot_id, text, msg_type, sent_at, delivered, held) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
-                [session_id, peer_id, thisSlot.id, toId, targetSlot.id,
-                 `${thisSlot.display_name || peer_id} (${thisSlot.role || "unknown"}) has completed their work: ${summary}`,
-                 msgType, new Date().toISOString(), targetSlot.paused ? 1 : 0]
-              );
-              notifiedCount++;
-            }
+          if (typeof summary !== "string" || !summary.trim()) {
+            return Response.json({ error: "A review summary is required" }, { status: 400 });
           }
+          if (["done_pending_review", "approved", "released"].includes(thisSlot.task_state)) {
+            return Response.json({ ok: true, task_state: thisSlot.task_state, notified_count: 0 });
+          }
+          const handoff = thisSlot.task_state === "addressing_feedback" ? "has resubmitted their work" : "has completed their work";
 
-          return Response.json({ ok: true, task_state: newTaskState, notified_count: notifiedCount });
+          return db.transaction(() => {
+            db.run("UPDATE peers SET summary = ? WHERE id = ?", [summary, peer_id]);
+
+            const allSlots = db.query("SELECT * FROM slots WHERE session_id = ? AND id != ?").all(session_id, thisSlot.id) as Slot[];
+
+            // Reviewers/QA auto-approve on signal_done — they don't need external review.
+            const isReviewerRole = thisSlot.role && /qa|review|test|lead/i.test(thisSlot.role);
+            const newTaskState = isReviewerRole ? "approved" : "done_pending_review";
+            db.run("UPDATE slots SET task_state = ? WHERE id = ?", [newTaskState, thisSlot.id]);
+
+            let notifiedCount = 0;
+            for (const targetSlot of allSlots) {
+              // Notify connected peers AND driver-managed slots (no peer_id but status=connected)
+              if (targetSlot.status === "connected") {
+                const isReviewerLike = targetSlot.role && /qa|review|test|lead/i.test(targetSlot.role);
+                const msgType = isReviewerLike ? "review_request" : "task_complete";
+                const toId = targetSlot.peer_id ?? `__slot_${targetSlot.id}__`;
+                db.run(
+                  "INSERT INTO messages (session_id, from_id, from_slot_id, to_id, to_slot_id, text, msg_type, sent_at, delivered, held) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+                  [session_id, peer_id, thisSlot.id, toId, targetSlot.id,
+                   `${thisSlot.display_name || peer_id} (${thisSlot.role || "unknown"}) ${handoff}: ${summary}`,
+                   msgType, new Date().toISOString(), targetSlot.paused ? 1 : 0]
+                );
+                notifiedCount++;
+              }
+            }
+
+            return Response.json({ ok: true, task_state: newTaskState, notified_count: notifiedCount });
+          })();
         }
 
         case "/lifecycle/submit-feedback": {
