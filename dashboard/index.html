@@ -232,6 +232,15 @@
     .plan-unassigned { color: var(--yellow); }
     .plan-blocked { color: var(--red); }
     .plan-item .badge { justify-self: start; }
+    .plan-edit { grid-column: 1 / -1; justify-self: start; }
+    .editor-button { background: var(--surface2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 4px 8px; font: inherit; cursor: pointer; }
+    .task-editor { margin: auto; max-width: calc(100% - 24px); width: 400px; padding: 16px;
+      color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+    .task-editor::backdrop { background: #0009; }
+    .task-editor p, .task-editor label { display: block; margin-bottom: 8px; overflow-wrap: anywhere; }
+    .task-editor select { max-width: 100%; color: var(--text); background: var(--surface2); }
+    .task-editor form > div { margin: 12px 0; }
 
     /* --- Stats --- */
     .stats-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
@@ -378,6 +387,21 @@
       <div id="panel-stats" class="hidden"></div>
     </div>
   </div>
+
+  <dialog class="task-editor" id="task-editor" aria-labelledby="task-label">
+    <p id="task-label"></p>
+    <form method="dialog">
+      <div><label>Task owner <select id="task-owner"></select></label>
+        <button type="button" class="editor-button" id="save-task-owner">Set owner</button></div>
+      <div><label>Task status <select id="task-state">
+        <option value="pending">Pending</option><option value="in_progress">In progress</option>
+        <option value="blocked">Blocked</option><option value="done">Done</option>
+      </select></label>
+        <button type="button" class="editor-button" id="save-task-state">Set status</button></div>
+      <p id="task-result" role="status"></p>
+      <button class="editor-button">Close</button>
+    </form>
+  </dialog>
 
   <!-- Session Picker Overlay -->
   <div class="picker-overlay" id="picker-overlay">
@@ -761,6 +785,7 @@
           <span class="plan-task">${esc(item.label)}</span>
           <span class="plan-assignee${unassigned ? " plan-unassigned" : ""}">${esc(assignee)}</span>
           <span class="badge ${badges[item.status] ?? "badge-idle"}">${esc(labels[item.status] ?? item.status)}</span>
+          <button type="button" data-task="${Number(item.id)}" class="editor-button plan-edit">Edit task</button>
         </li>`;
       }).join("");
 
@@ -775,6 +800,60 @@
         </div>
         ${itemsHtml ? `<ul>${itemsHtml}</ul>` : '<div class="empty">No tasks in this plan</div>'}
       </div>`;
+    }
+
+    const taskEditor = document.getElementById("task-editor");
+    const taskOwner = document.getElementById("task-owner");
+    const taskState = document.getElementById("task-state");
+    const taskResult = document.getElementById("task-result");
+    let editingTask = null;
+
+    document.getElementById("panel-plan").addEventListener("click", event => {
+      const button = event.target.closest("[data-task]");
+      if (!button) return;
+      const task = state.plan?.items.find(item => item.id === Number(button.dataset.task));
+      if (!task) return;
+      editingTask = { session_id: state.sessionId, item_id: task.id };
+      document.getElementById("task-label").textContent = task.label;
+      taskOwner.replaceChildren(new Option("Unassigned", ""), ...state.slots.map(slot =>
+        new Option(slot.display_name || "Slot " + slot.id, String(slot.id))
+      ));
+      const existing = String(task.assigned_to_slot ?? "");
+      if (existing && !state.slots.some(slot => String(slot.id) === existing)) {
+        taskOwner.add(new Option(task.assigned_name || "Slot " + existing, existing));
+      }
+      taskOwner.value = existing;
+      taskState.value = task.status;
+      taskResult.textContent = "";
+      taskEditor.showModal();
+    });
+
+    for (const [id, route, pick] of [
+      ["save-task-owner", "assign-item", () => ({ assigned_to_slot: taskOwner.value ? Number(taskOwner.value) : null })],
+      ["save-task-state", "update-item", () => ({ status: taskState.value })],
+    ]) {
+      const button = document.getElementById(id);
+      button.addEventListener("click", async () => {
+        const task = editingTask;
+        if (state.sessionId !== task.session_id || connection !== "live") {
+          taskResult.textContent = "Reconnect to this session before editing the task.";
+          return;
+        }
+        button.disabled = true;
+        taskResult.textContent = "Saving…";
+        try {
+          const response = await fetch("/api/plan/" + route, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...task, ...pick() }),
+          });
+          if (!response.ok) throw new Error((await response.json()).error);
+          if (editingTask === task) taskResult.textContent = "Saved. The plan updates live.";
+        } catch (error) {
+          if (editingTask === task) taskResult.textContent = error.message || "Cannot update this task.";
+        } finally {
+          button.disabled = false;
+        }
+      });
     }
 
     // --- Knowledge panel ---
