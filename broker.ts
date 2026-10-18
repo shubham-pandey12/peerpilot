@@ -1234,6 +1234,11 @@ function handleGetPlan(body: { session_id: string }) {
   return { plan, items, completion };
 }
 
+function reviewSlotForPeer(peerId: string, sessionId: string): Slot | null {
+  return db.query("SELECT s.* FROM slots s JOIN peers p ON p.slot_id = s.id WHERE p.id = ? AND s.session_id = ?")
+    .get(peerId, sessionId) as Slot | null;
+}
+
 function handleAssignPlanItem(body: { session_id: string; item_id: number; assigned_to_slot: number | null }): Response {
   const { session_id, item_id, assigned_to_slot } = body;
   if (typeof session_id !== "string" || !session_id || !Number.isSafeInteger(item_id) || (assigned_to_slot !== null && !Number.isSafeInteger(assigned_to_slot))) {
@@ -1495,18 +1500,17 @@ Bun.serve({
         // --- Lifecycle ---
         case "/lifecycle/signal-done": {
           const { peer_id, session_id, summary } = body as SignalDoneRequest;
-          const peer = db.query("SELECT * FROM peers WHERE id = ?").get(peer_id) as any;
-          if (!peer || !peer.slot_id) return Response.json({ error: "Peer not found or no slot" }, { status: 404 });
+          const thisSlot = reviewSlotForPeer(peer_id, session_id);
+          if (!thisSlot) return Response.json({ error: "Peer has no slot in this session" }, { status: 404 });
 
           db.run("UPDATE peers SET summary = ? WHERE id = ?", [summary, peer_id]);
 
-          const allSlots = db.query("SELECT * FROM slots WHERE session_id = ? AND id != ?").all(session_id, peer.slot_id) as any[];
-          const thisSlot = db.query("SELECT * FROM slots WHERE id = ?").get(peer.slot_id) as any;
+          const allSlots = db.query("SELECT * FROM slots WHERE session_id = ? AND id != ?").all(session_id, thisSlot.id) as Slot[];
 
           // Reviewers/QA auto-approve on signal_done — they don't need external review.
           const isReviewerRole = thisSlot.role && /qa|review|test|lead/i.test(thisSlot.role);
           const newTaskState = isReviewerRole ? "approved" : "done_pending_review";
-          db.run("UPDATE slots SET task_state = ? WHERE id = ?", [newTaskState, peer.slot_id]);
+          db.run("UPDATE slots SET task_state = ? WHERE id = ?", [newTaskState, thisSlot.id]);
 
           let notifiedCount = 0;
           for (const targetSlot of allSlots) {
@@ -1517,7 +1521,7 @@ Bun.serve({
               const toId = targetSlot.peer_id ?? `__slot_${targetSlot.id}__`;
               db.run(
                 "INSERT INTO messages (session_id, from_id, from_slot_id, to_id, to_slot_id, text, msg_type, sent_at, delivered, held) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
-                [session_id, peer_id, peer.slot_id, toId, targetSlot.id,
+                [session_id, peer_id, thisSlot.id, toId, targetSlot.id,
                  `${thisSlot.display_name || peer_id} (${thisSlot.role || "unknown"}) has completed their work: ${summary}`,
                  msgType, new Date().toISOString(), targetSlot.paused ? 1 : 0]
               );
@@ -1530,8 +1534,9 @@ Bun.serve({
 
         case "/lifecycle/submit-feedback": {
           const { peer_id, session_id, target_slot_id, feedback, actionable } = body as SubmitFeedbackRequest;
-          const peer = db.query("SELECT * FROM peers WHERE id = ?").get(peer_id) as any;
-          const targetSlot = db.query("SELECT * FROM slots WHERE id = ?").get(target_slot_id) as any;
+          const actor = reviewSlotForPeer(peer_id, session_id);
+          if (!actor) return Response.json({ error: "Peer has no slot in this session" }, { status: 404 });
+          const targetSlot = db.query("SELECT * FROM slots WHERE id = ? AND session_id = ?").get(target_slot_id, session_id) as Slot | null;
           if (!targetSlot) return Response.json({ error: "Target slot not found" }, { status: 404 });
 
           if (actionable) {
@@ -1541,7 +1546,7 @@ Bun.serve({
           const feedbackToId = targetSlot.peer_id ?? `__slot_${target_slot_id}__`;
           db.run(
             "INSERT INTO messages (session_id, from_id, from_slot_id, to_id, to_slot_id, text, msg_type, sent_at, delivered, held) VALUES (?, ?, ?, ?, ?, ?, 'feedback', ?, 0, ?)",
-            [session_id, peer_id, peer?.slot_id ?? null, feedbackToId, target_slot_id,
+            [session_id, peer_id, actor.id, feedbackToId, target_slot_id,
              feedback, new Date().toISOString(), targetSlot.paused ? 1 : 0]
           );
 
@@ -1550,19 +1555,19 @@ Bun.serve({
 
         case "/lifecycle/approve": {
           const { peer_id, session_id, target_slot_id, message } = body as ApproveRequest;
-          const peer = db.query("SELECT * FROM peers WHERE id = ?").get(peer_id) as any;
-          const targetSlot = db.query("SELECT * FROM slots WHERE id = ?").get(target_slot_id) as any;
+          const actor = reviewSlotForPeer(peer_id, session_id);
+          if (!actor) return Response.json({ error: "Peer has no slot in this session" }, { status: 404 });
+          const targetSlot = db.query("SELECT * FROM slots WHERE id = ? AND session_id = ?").get(target_slot_id, session_id) as Slot | null;
           if (!targetSlot) return Response.json({ error: "Target slot not found" }, { status: 404 });
 
-          const approverSlot = peer?.slot_id ? db.query("SELECT * FROM slots WHERE id = ?").get(peer.slot_id) as any : null;
-          const approverName = approverSlot?.display_name || peer_id;
-          const approverRole = approverSlot?.role ?? "unknown";
+          const approverName = actor.display_name || peer_id;
+          const approverRole = actor.role ?? "unknown";
 
           // Record the approval message first
           const approveToId = targetSlot.peer_id ?? `__slot_${target_slot_id}__`;
           db.run(
             "INSERT INTO messages (session_id, from_id, from_slot_id, to_id, to_slot_id, text, msg_type, sent_at, delivered, held) VALUES (?, ?, ?, ?, ?, ?, 'approval', ?, 0, ?)",
-            [session_id, peer_id, peer?.slot_id ?? null, approveToId, target_slot_id,
+            [session_id, peer_id, actor.id, approveToId, target_slot_id,
              `APPROVED by ${approverName} (${approverRole})${message ? ": " + message : ""}`,
              new Date().toISOString(), targetSlot.paused ? 1 : 0]
           );
