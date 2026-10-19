@@ -1239,6 +1239,15 @@ function reviewSlotForPeer(peerId: string, sessionId: string): Slot | null {
     .get(peerId, sessionId) as Slot | null;
 }
 
+function reviewBoundary(sessionId: string, slotId: number): number {
+  const { id } = db.query(
+    "SELECT COALESCE(MAX(id), 0) AS id FROM messages WHERE session_id = ? AND " +
+    "((from_slot_id = ? AND msg_type IN ('review_request', 'task_complete')) OR " +
+    "(to_slot_id = ? AND msg_type = 'feedback' AND text LIKE 'Changes requested: %'))",
+  ).get(sessionId, slotId, slotId) as { id: number };
+  return id;
+}
+
 function handleAssignPlanItem(body: { session_id: string; item_id: number; assigned_to_slot: number | null }): Response {
   const { session_id, item_id, assigned_to_slot } = body;
   if (typeof session_id !== "string" || !session_id || !Number.isSafeInteger(item_id) || (assigned_to_slot !== null && !Number.isSafeInteger(assigned_to_slot))) {
@@ -1549,18 +1558,31 @@ Bun.serve({
           const targetSlot = db.query("SELECT * FROM slots WHERE id = ? AND session_id = ?").get(target_slot_id, session_id) as Slot | null;
           if (!targetSlot) return Response.json({ error: "Target slot not found" }, { status: 404 });
 
-          if (actionable) {
-            db.run("UPDATE slots SET task_state = 'addressing_feedback' WHERE id = ?", [target_slot_id]);
+          if (typeof feedback !== "string" || !feedback.trim()) {
+            return Response.json({ error: "Feedback is required" }, { status: 400 });
           }
+          if (actionable && targetSlot.task_state === "released") {
+            return Response.json({ error: "This agent has been released" }, { status: 409 });
+          }
+          const text = actionable ? "Changes requested: " + feedback.trim() : feedback.trim();
+          const boundary = reviewBoundary(session_id, target_slot_id);
+          const duplicate = db.query(
+            "SELECT id FROM messages WHERE id >= ? AND session_id = ? AND from_slot_id = ? AND to_slot_id = ? AND msg_type = 'feedback' AND text = ?",
+          ).get(boundary, session_id, actor.id, target_slot_id, text);
+          if (duplicate) return Response.json({ ok: true, task_state: targetSlot.task_state, notified_count: 0 });
 
-          const feedbackToId = targetSlot.peer_id ?? `__slot_${target_slot_id}__`;
-          db.run(
-            "INSERT INTO messages (session_id, from_id, from_slot_id, to_id, to_slot_id, text, msg_type, sent_at, delivered, held) VALUES (?, ?, ?, ?, ?, ?, 'feedback', ?, 0, ?)",
-            [session_id, peer_id, actor.id, feedbackToId, target_slot_id,
-             feedback, new Date().toISOString(), targetSlot.paused ? 1 : 0]
-          );
-
-          return Response.json({ ok: true, task_state: actionable ? "addressing_feedback" : targetSlot.task_state, notified_count: 1 });
+          return db.transaction(() => {
+            if (actionable) {
+              db.run("UPDATE slots SET task_state = 'addressing_feedback' WHERE id = ?", [target_slot_id]);
+            }
+            const feedbackToId = targetSlot.peer_id ?? "__slot_" + targetSlot.id + "__";
+            db.run(
+              "INSERT INTO messages (session_id, from_id, from_slot_id, to_id, to_slot_id, text, msg_type, sent_at, delivered, held) VALUES (?, ?, ?, ?, ?, ?, 'feedback', ?, 0, ?)",
+              [session_id, peer_id, actor.id, feedbackToId, targetSlot.id,
+               text, new Date().toISOString(), targetSlot.paused ? 1 : 0]
+            );
+            return Response.json({ ok: true, task_state: actionable ? "addressing_feedback" : targetSlot.task_state, notified_count: 1 });
+          })();
         }
 
         case "/lifecycle/approve": {
