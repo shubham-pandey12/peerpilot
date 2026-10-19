@@ -1589,64 +1589,51 @@ Bun.serve({
           const { peer_id, session_id, target_slot_id, message } = body as ApproveRequest;
           const actor = reviewSlotForPeer(peer_id, session_id);
           if (!actor) return Response.json({ error: "Peer has no slot in this session" }, { status: 404 });
-          const targetSlot = db.query("SELECT * FROM slots WHERE id = ? AND session_id = ?").get(target_slot_id, session_id) as Slot | null;
-          if (!targetSlot) return Response.json({ error: "Target slot not found" }, { status: 404 });
-
-          const approverName = actor.display_name || peer_id;
-          const approverRole = actor.role ?? "unknown";
-
-          // Record the approval message first
-          const approveToId = targetSlot.peer_id ?? `__slot_${target_slot_id}__`;
-          db.run(
-            "INSERT INTO messages (session_id, from_id, from_slot_id, to_id, to_slot_id, text, msg_type, sent_at, delivered, held) VALUES (?, ?, ?, ?, ?, ?, 'approval', ?, 0, ?)",
-            [session_id, peer_id, actor.id, approveToId, target_slot_id,
-             `APPROVED by ${approverName} (${approverRole})${message ? ": " + message : ""}`,
-             new Date().toISOString(), targetSlot.paused ? 1 : 0]
-          );
-
-          // Count distinct approver roles for this slot (reviewer vs QA vs lead etc.)
-          // Only transition to 'approved' if we have approvals from 2+ distinct roles,
-          // OR if there's only one reviewer/QA-type role in the session.
-          const approvalMessages = db.query(
-            "SELECT DISTINCT m.from_slot_id FROM messages m WHERE m.session_id = ? AND m.to_slot_id = ? AND m.msg_type = 'approval'"
-          ).all(session_id, target_slot_id) as { from_slot_id: number | null }[];
-
-          const approverSlotIds = approvalMessages.map(m => m.from_slot_id).filter(Boolean) as number[];
-          const approverRoles = new Set<string>();
-          for (const sid of approverSlotIds) {
-            const s = db.query("SELECT role FROM slots WHERE id = ?").get(sid) as { role: string } | null;
-            if (s?.role) approverRoles.add(s.role.toLowerCase());
+          const target = db.query("SELECT * FROM slots WHERE id = ? AND session_id = ?").get(target_slot_id, session_id) as Slot | null;
+          if (!target) return Response.json({ error: "Target slot not found" }, { status: 404 });
+          if (actor.id === target.id) return Response.json({ error: "Choose another reviewer" }, { status: 409 });
+          if (target.task_state === "approved" || target.task_state === "released") {
+            return Response.json({ ok: true, task_state: target.task_state, message: "Already approved." });
+          }
+          if (target.task_state !== "done_pending_review") {
+            return Response.json({ error: "Wait for the next review submission" }, { status: 409 });
           }
 
-          // Count how many distinct reviewer/QA roles exist in the session
-          const allSlots = db.query("SELECT role FROM slots WHERE session_id = ? AND id != ?").all(session_id, target_slot_id) as { role: string }[];
-          const reviewRoles = new Set<string>();
-          for (const s of allSlots) {
-            if (s.role && /qa|review|test|lead/i.test(s.role)) {
-              reviewRoles.add(s.role.toLowerCase());
+          const roles = db.query("SELECT role FROM slots WHERE session_id = ? AND id != ?")
+            .all(session_id, target_slot_id) as { role: string | null }[];
+          const required = new Set(roles.map(slot => slot.role?.toLowerCase()).filter(role => role && /qa|review|test|lead/i.test(role)));
+          const actorRole = actor.role?.toLowerCase() || "";
+          if (required.size && !required.has(actorRole)) {
+            return Response.json({ error: "A reviewer role must approve this submission" }, { status: 409 });
+          }
+
+          const boundary = reviewBoundary(session_id, target_slot_id);
+          return db.transaction(() => {
+            const previous = db.query(
+              "SELECT id FROM messages WHERE id > ? AND session_id = ? AND from_slot_id = ? AND to_slot_id = ? AND msg_type = 'approval'",
+            ).get(boundary, session_id, actor.id, target_slot_id);
+            if (!previous) {
+              const recipient = target.peer_id ?? "__slot_" + target.id + "__";
+              const text = "APPROVED by " + (actor.display_name || peer_id) + " (" + (actor.role ?? "unknown") + ")"
+                + (message ? ": " + message : "");
+              db.run(
+                "INSERT INTO messages (session_id, from_id, from_slot_id, to_id, to_slot_id, text, msg_type, sent_at, delivered, held) VALUES (?, ?, ?, ?, ?, ?, 'approval', ?, 0, ?)",
+                [session_id, peer_id, actor.id, recipient, target.id, text, new Date().toISOString(), target.paused ? 1 : 0],
+              );
             }
-          }
-
-          // Transition to 'approved' if we have approvals from all review roles,
-          // or if there's only one review role and it approved.
-          const allReviewRolesApproved = reviewRoles.size > 0 && [...reviewRoles].every(r => approverRoles.has(r));
-          const singleReviewerApproved = reviewRoles.size <= 1 && approverRoles.size >= 1;
-
-          let newState: string;
-          if (allReviewRolesApproved || singleReviewerApproved) {
-            db.run("UPDATE slots SET task_state = 'approved' WHERE id = ?", [target_slot_id]);
-            newState = "approved";
-          } else {
-            // Keep in done_pending_review — still waiting for more approvals
-            newState = targetSlot.task_state;
-          }
-
-          const remaining = [...reviewRoles].filter(r => !approverRoles.has(r));
-          const statusMsg = newState === "approved"
-            ? "All required approvals received."
-            : `Approval recorded (${approverRole}). Still waiting for: ${remaining.join(", ")}.`;
-
-          return Response.json({ ok: true, task_state: newState, approvals: approverRoles.size, required: reviewRoles.size, message: statusMsg });
+            const approvals = db.query(
+              "SELECT DISTINCT lower(COALESCE(s.role, '')) AS role FROM messages m JOIN slots s ON s.id = m.from_slot_id " +
+              "WHERE m.id > ? AND m.session_id = ? AND m.to_slot_id = ? AND m.msg_type = 'approval'",
+            ).all(boundary, session_id, target_slot_id) as { role: string }[];
+            const approvedRoles = new Set(approvals.map(approval => approval.role));
+            const remaining = [...required].filter(role => !approvedRoles.has(role ?? ""));
+            const task_state = remaining.length ? "done_pending_review" : "approved";
+            if (task_state === "approved") db.run("UPDATE slots SET task_state = ? WHERE id = ?", [task_state, target_slot_id]);
+            return Response.json({
+              ok: true, task_state, approvals: approvedRoles.size, required: required.size,
+              message: remaining.length ? "Waiting for: " + remaining.join(", ") : "All required approvals received.",
+            });
+          })();
         }
 
         case "/lifecycle/release": {
