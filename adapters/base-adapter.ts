@@ -1432,22 +1432,6 @@ export abstract class BaseAdapter {
       summary: args.summary,
     });
 
-    // Auto-mark all plan items assigned to this slot as done
-    if (this.mySlot?.id) {
-      try {
-        const plan = await this.broker.getPlan(this.sessionId);
-        if (plan?.items) {
-          for (const item of plan.items) {
-            if (item.assigned_to_slot === this.mySlot.id && item.status !== "done") {
-              await this.broker.updatePlanItem({ item_id: item.id, status: "done" });
-            }
-          }
-        }
-      } catch {
-        // Non-critical — plan tracking is best-effort
-      }
-    }
-
     // Immediate self-poll: pick up any instant responses (acks, auto-feedback)
     this.pollLoop().catch(() => {});
 

@@ -1250,6 +1250,17 @@ function reviewBoundary(sessionId: string, slotId: number): number {
   return id;
 }
 
+function updateReviewPlan(sessionId: string, slotId: number, submitting: boolean) {
+  const now = Date.now();
+  const updated = db.run(
+    "UPDATE plan_items SET status = ?, completed_at = ? WHERE assigned_to_slot = ? " +
+    "AND plan_id IN (SELECT id FROM plans WHERE session_id = ?) AND " +
+    (submitting ? "status != 'done'" : "status = 'done'"),
+    [submitting ? "done" : "in_progress", submitting ? now : null, slotId, sessionId],
+  );
+  if (updated.changes) db.run("UPDATE plans SET updated_at = ? WHERE session_id = ?", [now, sessionId]);
+}
+
 function handleAssignPlanItem(body: { session_id: string; item_id: number; assigned_to_slot: number | null }): Response {
   const { session_id, item_id, assigned_to_slot } = body;
   if (typeof session_id !== "string" || !session_id || !Number.isSafeInteger(item_id) || (assigned_to_slot !== null && !Number.isSafeInteger(assigned_to_slot))) {
@@ -1531,6 +1542,7 @@ Bun.serve({
             const isReviewerRole = thisSlot.role && /qa|review|test|lead/i.test(thisSlot.role);
             const newTaskState = isReviewerRole ? "approved" : "done_pending_review";
             db.run("UPDATE slots SET task_state = ? WHERE id = ?", [newTaskState, thisSlot.id]);
+            updateReviewPlan(session_id, thisSlot.id, true);
 
             let notifiedCount = 0;
             for (const targetSlot of allSlots) {
@@ -1576,6 +1588,7 @@ Bun.serve({
           return db.transaction(() => {
             if (actionable) {
               db.run("UPDATE slots SET task_state = 'addressing_feedback' WHERE id = ?", [target_slot_id]);
+              updateReviewPlan(session_id, target_slot_id, false);
             }
             const feedbackToId = targetSlot.peer_id ?? "__slot_" + targetSlot.id + "__";
             db.run(
