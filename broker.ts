@@ -831,40 +831,42 @@ function handleDeleteSession(body: { id: string }): { ok: boolean; deleted: { sl
   const session = db.query("SELECT id FROM sessions WHERE id = ?").get(body.id) as { id: string } | null;
   if (!session) return { ok: false, deleted: { slots: 0, messages: 0, plans: 0, locks: 0 } };
 
-  // Delete in dependency order: plan_items → plans → messages → file_locks → file_ownership → slots → session
-  const plans = db.query("SELECT id FROM plans WHERE session_id = ?").all(body.id) as { id: number }[];
-  for (const plan of plans) {
-    db.run("DELETE FROM plan_items WHERE plan_id = ?", [plan.id]);
-  }
-  const planCount = plans.length;
-  db.run("DELETE FROM plans WHERE session_id = ?", [body.id]);
-
-  const msgResult = db.run("DELETE FROM messages WHERE session_id = ?", [body.id]);
-  const msgCount = msgResult.changes;
-
-  db.run("DELETE FROM file_locks WHERE session_id = ?", [body.id]);
-  db.run("DELETE FROM file_ownership WHERE session_id = ?", [body.id]);
-
-  // Delete peers associated with this session's slots
-  const slots = db.query("SELECT id, peer_id FROM slots WHERE session_id = ?").all(body.id) as { id: number; peer_id: string | null }[];
-  for (const slot of slots) {
-    if (slot.peer_id) {
-      db.run("DELETE FROM peers WHERE id = ?", [slot.peer_id]);
+  return db.transaction(() => {
+    // Delete in dependency order: plan_items → plans → messages → file_locks → file_ownership → slots → session
+    const plans = db.query("SELECT id FROM plans WHERE session_id = ?").all(body.id) as { id: number }[];
+    for (const plan of plans) {
+      db.run("DELETE FROM plan_items WHERE plan_id = ?", [plan.id]);
     }
-  }
-  const slotResult = db.run("DELETE FROM slots WHERE session_id = ?", [body.id]);
-  const slotCount = slotResult.changes;
+    const planCount = plans.length;
+    db.run("DELETE FROM plans WHERE session_id = ?", [body.id]);
 
-  // Delete guardrail overrides and events
-  db.run("DELETE FROM guardrail_overrides WHERE session_id = ?", [body.id]);
-  db.run("DELETE FROM guardrail_events WHERE session_id = ?", [body.id]);
+    const msgResult = db.run("DELETE FROM messages WHERE session_id = ?", [body.id]);
+    const msgCount = msgResult.changes;
 
-  // Delete knowledge entries
-  db.run("DELETE FROM knowledge WHERE session_id = ?", [body.id]);
+    db.run("DELETE FROM file_locks WHERE session_id = ?", [body.id]);
+    db.run("DELETE FROM file_ownership WHERE session_id = ?", [body.id]);
 
-  db.run("DELETE FROM sessions WHERE id = ?", [body.id]);
+    // Delete peers associated with this session's slots
+    const slots = db.query("SELECT id, peer_id FROM slots WHERE session_id = ?").all(body.id) as { id: number; peer_id: string | null }[];
+    for (const slot of slots) {
+      if (slot.peer_id) {
+        db.run("DELETE FROM peers WHERE id = ?", [slot.peer_id]);
+      }
+    }
+    const slotResult = db.run("DELETE FROM slots WHERE session_id = ?", [body.id]);
+    const slotCount = slotResult.changes;
 
-  return { ok: true, deleted: { slots: slotCount, messages: msgCount, plans: planCount, locks: 0 } };
+    // Delete guardrail overrides and events
+    db.run("DELETE FROM guardrail_overrides WHERE session_id = ?", [body.id]);
+    db.run("DELETE FROM guardrail_events WHERE session_id = ?", [body.id]);
+
+    // Delete knowledge entries
+    db.run("DELETE FROM knowledge WHERE session_id = ?", [body.id]);
+
+    db.run("DELETE FROM sessions WHERE id = ?", [body.id]);
+
+    return { ok: true, deleted: { slots: slotCount, messages: msgCount, plans: planCount, locks: 0 } };
+  })();
 }
 
 function handleUpdateSession(body: UpdateSessionRequest): Session | null {
