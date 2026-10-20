@@ -192,6 +192,7 @@
     }
     .message-filters select { width: min(185px, 100%); }
     .message-filters button { cursor: pointer; }
+    .message-filters .review-filter { display: flex; align-items: center; gap: 5px; padding: 6px 0; }
     .message-filters button:disabled { opacity: .55; cursor: default; }
     .msg-feed { max-height: calc(100vh - 220px); overflow-y: auto; }
     .msg-item {
@@ -377,6 +378,7 @@
         <div class="message-filters">
           <label>Agent<select id="message-agent"></select></label>
           <label>Message type<select id="message-type"></select></label>
+          <label class="review-filter"><input id="review-only" type="checkbox"> Review and handoff</label>
           <button id="message-reset" type="button">Reset filters</button>
         </div>
         <div class="card"><div class="msg-feed" id="message-feed"></div></div>
@@ -686,6 +688,8 @@
 
     const agentFilter = document.getElementById("message-agent");
     const typeFilter = document.getElementById("message-type");
+    const reviewOnly = document.getElementById("review-only");
+    const reviewTypes = new Set(["review_request", "task_complete", "feedback", "approval", "release"]);
     const resetFilters = document.getElementById("message-reset");
     let messageFilterSession = null;
 
@@ -708,6 +712,7 @@
         messageFilterSession = state.sessionId;
         agentFilter.value = "";
         typeFilter.value = "";
+        reviewOnly.checked = false;
       }
       const follow = newSession || feed.scrollHeight - feed.clientHeight - feed.scrollTop < 12;
       const peerSlots = new Map(state.slots.filter(slot => slot.peer_id).map(slot => [slot.peer_id, slot.id]));
@@ -731,23 +736,30 @@
       refreshOptions(typeFilter, "All types", types);
       const agent = agentFilter.value;
       const type = typeFilter.value;
-      resetFilters.disabled = !agent && !type;
+      const reviewing = reviewOnly.checked;
+      resetFilters.disabled = !agent && !type && !reviewing;
       const matched = messages.filter(({ message, from, to }) =>
         (!agent || agent === from || agent === to) && (!type || type === message.msg_type)
+        && (!reviewing || reviewTypes.has(message.msg_type))
       );
 
       if (!matched.length) {
-        feed.innerHTML = `<div class="empty">${agent || type ? "No messages match these filters" : "No messages yet"}</div>`;
+        feed.innerHTML = `<div class="empty">${agent || type || reviewing ? "No messages match these filters" : "No messages yet"}</div>`;
         return;
       }
-      feed.innerHTML = matched.reverse().map(({ message, from }) => {
+      feed.innerHTML = matched.reverse().map(({ message, from, to }) => {
         const fromName = agents.get(from) || "?";
+        const isReview = reviewTypes.has(message.msg_type);
+        const participant = isReview && to ? fromName + " → " + (agents.get(to) || "?") : fromName;
+        const label = message.msg_type === "review_request" && message.text.includes(" has resubmitted their work: ")
+          ? "Resubmitted" : message.msg_type === "feedback" && message.text.startsWith("Changes requested: ")
+          ? "Changes requested" : types.get(message.msg_type);
         const typeClass = message.msg_type.replace(/[^a-z_]/g, "");
         const summary = (message.text ?? "").replace(/\n/g, " ").slice(0, 300);
         return `<div class="msg-item">
           <span class="msg-time">${fmtTime(message.sent_at)}</span>
-          <span class="msg-from">${esc(fromName)}</span>
-          <span class="msg-type msg-type-${typeClass}">${esc(types.get(message.msg_type))}</span>
+          <span class="msg-from">${esc(participant)}</span>
+          <span class="msg-type msg-type-${typeClass}">${esc(label)}</span>
           <span class="msg-text">${esc(summary)}</span>
         </div>`;
       }).join("");
@@ -756,9 +768,11 @@
 
     agentFilter.addEventListener("change", renderMessages);
     typeFilter.addEventListener("change", renderMessages);
+    reviewOnly.addEventListener("change", renderMessages);
     resetFilters.addEventListener("click", () => {
       agentFilter.value = "";
       typeFilter.value = "";
+      reviewOnly.checked = false;
       renderMessages();
       agentFilter.focus();
     });
