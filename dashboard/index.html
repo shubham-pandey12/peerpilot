@@ -186,7 +186,7 @@
     /* --- Message feed --- */
     .message-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-bottom: 12px; }
     .message-filters label { display: grid; gap: 3px; min-width: 0; color: var(--text-dim); font-size: 12px; }
-    .message-filters select, .message-filters button {
+    .message-filters select, .message-filters button, .knowledge-filters input {
       min-width: 0; max-width: 100%; padding: 5px 8px; color: var(--text); font: inherit;
       border: 1px solid var(--border); border-radius: 6px; background: var(--surface);
     }
@@ -274,7 +274,7 @@
       background: rgba(188,140,255,0.15); color: var(--purple);
       text-transform: uppercase; font-weight: 600;
     }
-    .knowledge-value { font-size: 13px; color: var(--text); margin-top: 4px; }
+    .knowledge-value { font-size: 13px; color: var(--text); margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
     .knowledge-meta { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
 
     /* --- Empty state --- */
@@ -384,7 +384,13 @@
         <div class="card"><div class="msg-feed" id="message-feed"></div></div>
       </div>
       <div id="panel-plan" class="hidden"></div>
-      <div id="panel-knowledge" class="hidden"></div>
+      <div id="panel-knowledge" class="hidden">
+        <div class="message-filters knowledge-filters">
+          <label>Search knowledge <input id="knowledge-keyword" type="search"></label>
+          <label>Category <select id="knowledge-category"></select></label>
+        </div>
+        <div id="knowledge-entries"></div>
+      </div>
       <div id="panel-files" class="hidden"></div>
       <div id="panel-stats" class="hidden"></div>
     </div>
@@ -872,11 +878,30 @@
 
     // --- Knowledge panel ---
 
+    const knowledgeKeyword = document.getElementById("knowledge-keyword");
+    const knowledgeCategory = document.getElementById("knowledge-category");
+    let knowledgeSession = null;
+
     function renderKnowledge() {
-      const el = document.getElementById("panel-knowledge");
-      const entries = state.knowledge ?? [];
+      const el = document.getElementById("knowledge-entries");
+      if (knowledgeSession !== state.sessionId) {
+        knowledgeSession = state.sessionId;
+        knowledgeKeyword.value = "";
+        knowledgeCategory.value = "";
+      }
+      const all = state.knowledge ?? [];
+      const categories = new Map(all.map(entry => [entry.category, entry.category]));
+      refreshOptions(knowledgeCategory, "All categories", categories);
+      const keyword = knowledgeKeyword.value.trim().toLowerCase();
+      const category = knowledgeCategory.value;
+      const entries = all.filter(entry => (!category || category === entry.category)
+        && (!keyword || [entry.key, entry.value, entry.created_by_name].some(value => value?.toLowerCase().includes(keyword))));
       if (!entries.length) {
-        el.innerHTML = '<div class="empty"><div class="empty-icon">~</div>No knowledge entries. Agents will store decisions and discoveries here.</div>';
+        el.replaceChildren();
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = all.length ? "No matching knowledge entries" : "No knowledge entries in this session";
+        el.append(empty);
         return;
       }
       const html = entries.map(e => {
@@ -890,6 +915,9 @@
       }).join("");
       el.innerHTML = `<div class="card"><div class="card-header">Shared Knowledge <span style="font-size:12px;color:var(--text-dim)">(${entries.length})</span></div>${html}</div>`;
     }
+
+    knowledgeKeyword.addEventListener("input", renderKnowledge);
+    knowledgeCategory.addEventListener("change", renderKnowledge);
 
     // --- Files panel ---
 
