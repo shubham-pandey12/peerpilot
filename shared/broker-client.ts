@@ -272,8 +272,8 @@ export class BrokerClient {
     return this.post("/knowledge/get", { session_id: sessionId, key });
   }
 
-  listKnowledge(sessionId: string, category?: KnowledgeCategory): Promise<KnowledgeEntry[]> {
-    return this.post("/knowledge/list", { session_id: sessionId, category });
+  listKnowledge(sessionId: string, category?: KnowledgeCategory, keyword?: string): Promise<KnowledgeEntry[]> {
+    return this.post("/knowledge/list", { session_id: sessionId, category, keyword });
   }
 
   deleteKnowledge(sessionId: string, key: string): Promise<{ ok: boolean }> {

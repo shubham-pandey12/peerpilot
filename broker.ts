@@ -795,10 +795,14 @@ function handleKnowledgeGet(body: KnowledgeGetRequest): KnowledgeEntry | { error
 
 function handleKnowledgeList(body: KnowledgeListRequest): KnowledgeEntry[] {
   if (!body.session_id) return [];
-  if (body.category) {
-    return db.query("SELECT * FROM knowledge WHERE session_id = ? AND category = ? ORDER BY updated_at DESC").all(body.session_id, body.category) as KnowledgeEntry[];
-  }
-  return db.query("SELECT * FROM knowledge WHERE session_id = ? ORDER BY updated_at DESC").all(body.session_id) as KnowledgeEntry[];
+  const predicate = body.category ? " AND category = ?" : "";
+  const params = body.category ? [body.session_id, body.category] : [body.session_id];
+  const entries = db.query(
+    "SELECT * FROM knowledge WHERE session_id = ?" + predicate + " ORDER BY updated_at DESC, id DESC",
+  ).all(...params) as KnowledgeEntry[];
+  const keyword = typeof body.keyword === "string" ? body.keyword.trim().toLowerCase() : "";
+  return keyword ? entries.filter(entry => [entry.key, entry.value, entry.created_by_name]
+    .some(value => value?.toLowerCase().includes(keyword))) : entries;
 }
 
 function handleKnowledgeDelete(body: KnowledgeDeleteRequest): { ok: boolean } {

@@ -473,6 +473,7 @@ export interface KnowledgePutResponse {
 export interface KnowledgeListRequest {
   session_id: string;
   category?: KnowledgeCategory;
+  keyword?: string;
 }
 
 export interface KnowledgeGetRequest {
