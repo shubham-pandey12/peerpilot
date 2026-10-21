@@ -358,6 +358,10 @@ const TOOLS = [
           enum: ["decision", "convention", "discovery", "blocker", "context"],
           description: "Filter by category. Omit to get all.",
         },
+        keyword: {
+          type: "string" as const,
+          description: "Search titles, values and authors within this session.",
+        },
         key: {
           type: "string" as const,
           description: "Get a specific entry by key. Omit to list all.",
@@ -1624,7 +1628,7 @@ export abstract class BaseAdapter {
     }
   }
 
-  protected async handleQueryKnowledge(args: { category?: string; key?: string }) {
+  protected async handleQueryKnowledge(args: { category?: string; key?: string; keyword?: string }) {
     if (!this.sessionId) {
       return { content: [{ type: "text" as const, text: "Not in a session — knowledge requires a session." }], isError: true };
     }
@@ -1638,7 +1642,7 @@ export abstract class BaseAdapter {
         return { content: [{ type: "text" as const, text: `[${entry.category}] ${entry.key}${by}:\n${entry.value}` }] };
       }
 
-      const entries = await this.broker.listKnowledge(this.sessionId, args.category as KnowledgeCategory | undefined);
+      const entries = await this.broker.listKnowledge(this.sessionId, args.category as KnowledgeCategory | undefined, args.keyword);
       if (!entries.length) {
         return { content: [{ type: "text" as const, text: "No knowledge entries found. You can add entries with store_knowledge." }] };
       }
