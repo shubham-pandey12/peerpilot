@@ -785,6 +785,30 @@ function handleKnowledgePut(body: KnowledgePutRequest): KnowledgePutResponse {
   return { ok: true, entry, action: existed ? "updated" : "created" };
 }
 
+function handleSessionNote(body: Partial<KnowledgePutRequest>): Response {
+  const { session_id, category } = body;
+  const key = typeof body.key === "string" ? body.key.trim() : "";
+  const value = typeof body.value === "string" ? body.value.trim() : "";
+  const slot_name = typeof body.slot_name === "string" ? body.slot_name.trim() : "";
+  if (!session_id || !key || key.length > 120 || !value || value.length > 8000 || slot_name.length > 100
+    || (category !== "decision" && category !== "handoff")) {
+    return Response.json({ error: "A session, title, decision or handoff category, and note text are required" }, { status: 400 });
+  }
+  return db.transaction(() => {
+    if (!handleGetSession({ id: session_id })) return Response.json({ error: "Session not found" }, { status: 404 });
+    const existing = db.query("SELECT * FROM knowledge WHERE session_id = ? AND key = ?")
+      .get(session_id, key) as KnowledgeEntry | null;
+    const author = slot_name || "Dashboard operator";
+    if (existing) {
+      if (existing.value === value && existing.category === category && existing.created_by_name === author) {
+        return Response.json({ ok: true, entry: existing, action: "unchanged" });
+      }
+      return Response.json({ error: "This session already has an entry with that title" }, { status: 409 });
+    }
+    return Response.json(handleKnowledgePut({ session_id, key, value, category, slot_name: author }), { status: 201 });
+  })();
+}
+
 function handleKnowledgeGet(body: KnowledgeGetRequest): KnowledgeEntry | { error: string } {
   if (!body.session_id) throw new Error("session_id required");
   if (!body.key) throw new Error("key required");
@@ -1683,6 +1707,8 @@ Bun.serve({
 
         // --- Knowledge Store ---
 
+        case "/knowledge/note":
+          return handleSessionNote(body as Partial<KnowledgePutRequest>);
         case "/knowledge/put":
           return Response.json(handleKnowledgePut(body as KnowledgePutRequest));
 

@@ -440,7 +440,7 @@ export interface TeamConfig {
 // --- Knowledge Store ---
 
 /** Category for knowledge entries */
-export type KnowledgeCategory = "decision" | "convention" | "discovery" | "blocker" | "context";
+export type KnowledgeCategory = "decision" | "convention" | "discovery" | "blocker" | "context" | "handoff";
 
 /** A shared knowledge entry visible to all agents in a session */
 export interface KnowledgeEntry {

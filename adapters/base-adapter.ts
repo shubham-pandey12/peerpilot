@@ -339,7 +339,7 @@ const TOOLS = [
         },
         category: {
           type: "string" as const,
-          enum: ["decision", "convention", "discovery", "blocker", "context"],
+          enum: ["decision", "convention", "discovery", "blocker", "context", "handoff"],
           description: "Category of knowledge. Default: 'context'.",
         },
       },
@@ -355,7 +355,7 @@ const TOOLS = [
       properties: {
         category: {
           type: "string" as const,
-          enum: ["decision", "convention", "discovery", "blocker", "context"],
+          enum: ["decision", "convention", "discovery", "blocker", "context", "handoff"],
           description: "Filter by category. Omit to get all.",
         },
         keyword: {
@@ -1611,7 +1611,7 @@ export abstract class BaseAdapter {
       return { content: [{ type: "text" as const, text: "Not in a session — knowledge requires a session." }], isError: true };
     }
     try {
-      const validCategories = ["decision", "convention", "discovery", "blocker", "context"];
+      const validCategories = ["decision", "convention", "discovery", "blocker", "context", "handoff"];
       const category = validCategories.includes(args.category ?? "") ? args.category as KnowledgeCategory : "context";
       const result = await this.broker.putKnowledge({
         session_id: this.sessionId,
