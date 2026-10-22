@@ -240,7 +240,11 @@
       color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
     .task-editor::backdrop { background: #0009; }
     .task-editor p, .task-editor label { display: block; margin-bottom: 8px; overflow-wrap: anywhere; }
-    .task-editor select { max-width: 100%; color: var(--text); background: var(--surface2); }
+    .task-editor select, .task-editor input, .task-editor textarea {
+      max-width: 100%; color: var(--text); background: var(--surface2); border: 1px solid var(--border);
+      padding: 4px 6px; border-radius: 4px; font: inherit;
+    }
+    .task-editor textarea, .task-editor input { width: 100%; }
     .task-editor form > div { margin: 12px 0; }
 
     /* --- Stats --- */
@@ -388,6 +392,7 @@
         <div class="message-filters knowledge-filters">
           <label>Search knowledge <input id="knowledge-keyword" type="search"></label>
           <label>Category <select id="knowledge-category"></select></label>
+          <button class="editor-button" id="open-note" type="button">Add session note</button>
         </div>
         <div id="knowledge-entries"></div>
       </div>
@@ -408,6 +413,18 @@
         <button type="button" class="editor-button" id="save-task-state">Set status</button></div>
       <p id="task-result" role="status"></p>
       <button class="editor-button">Close</button>
+    </form>
+  </dialog>
+
+  <dialog class="task-editor" id="note-editor" aria-label="Add session note">
+    <form id="note-form">
+      <label>Title <input name="key" required maxlength="120"></label>
+      <label>Category <select name="category"><option value="decision">Decision</option><option value="handoff">Handoff</option></select></label>
+      <label>Author <input name="slot_name" maxlength="100" placeholder="Dashboard operator"></label>
+      <label>Note <textarea name="value" rows="4" required maxlength="8000"></textarea></label>
+      <p id="note-result" role="status"></p>
+      <button type="submit" class="editor-button">Save note</button>
+      <button type="button" class="editor-button" id="close-note">Close</button>
     </form>
   </dialog>
 
@@ -905,7 +922,7 @@
         return;
       }
       const html = entries.map(e => {
-        const by = e.created_by_name ? `by ${esc(e.created_by_name)}` : "";
+        const by = "Recorded by " + esc(e.created_by_name || (e.created_by_slot == null ? "Unknown" : "Slot " + e.created_by_slot));
         const ago = timeSince(e.updated_at);
         return `<div class="knowledge-item">
           <div><span class="knowledge-key">${esc(e.key)}</span><span class="knowledge-cat">${esc(e.category)}</span></div>
@@ -918,6 +935,45 @@
 
     knowledgeKeyword.addEventListener("input", renderKnowledge);
     knowledgeCategory.addEventListener("change", renderKnowledge);
+
+    const noteEditor = document.getElementById("note-editor");
+    const noteForm = document.getElementById("note-form");
+    const noteResult = document.getElementById("note-result");
+    let noteSession = null;
+    document.getElementById("open-note").addEventListener("click", () => {
+      if (noteSession !== state.sessionId) {
+        noteSession = state.sessionId;
+        noteForm.reset();
+      }
+      noteResult.textContent = "";
+      noteEditor.showModal();
+    });
+    document.getElementById("close-note").addEventListener("click", () => noteEditor.close());
+    noteForm.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (noteSession !== state.sessionId || connection !== "live") {
+        noteResult.textContent = "Reconnect to this session before saving the note.";
+        return;
+      }
+      const submit = noteForm.querySelector("[type=submit]");
+      if (submit.disabled) return;
+      submit.disabled = true;
+      noteResult.textContent = "Saving…";
+      try {
+        const response = await fetch("/api/knowledge/note", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: noteSession, ...Object.fromEntries(new FormData(noteForm)) }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error);
+        noteResult.textContent = "Note saved.";
+        noteForm.reset();
+      } catch (error) {
+        noteResult.textContent = error.message || "Cannot save this note.";
+      } finally {
+        submit.disabled = false;
+      }
+    });
 
     // --- Files panel ---
 

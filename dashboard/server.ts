@@ -272,7 +272,7 @@ const server = Bun.serve({
     }
 
     // Keep mutation responses scoped to the session explicitly shown in the browser.
-    if (req.method === "POST" && (url.pathname === "/api/plan/assign-item" || url.pathname === "/api/plan/update-item")) {
+    if (req.method === "POST" && ["/api/plan/assign-item", "/api/plan/update-item", "/api/knowledge/note"].includes(url.pathname)) {
       const body = await req.json().catch(() => null) as { session_id?: unknown } | null;
       if (typeof body?.session_id !== "string" || !body.session_id) {
         return Response.json({ error: "Session id required" }, { status: 400 });
