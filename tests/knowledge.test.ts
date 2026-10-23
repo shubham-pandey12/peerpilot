@@ -6,45 +6,21 @@
 
 import { test, expect, beforeAll, afterAll, describe } from "bun:test";
 
-const BROKER_PORT = 17899;
-const BROKER_URL = `http://127.0.0.1:${BROKER_PORT}`;
-let brokerProc: import("bun").Subprocess | null = null;
+import { isolatedBroker } from "./helpers/isolated-broker.ts";
+
+const broker = isolatedBroker("peerpilot knowledge ");
 let testCounter = 0;
 
 function uid(prefix = "test"): string {
   return `${prefix}-${Date.now()}-${++testCounter}`;
 }
 
-async function post(path: string, body: any): Promise<any> {
-  const res = await fetch(`${BROKER_URL}${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  return res.json();
+async function post(path: string, body: unknown): Promise<any> {
+  return (await broker.request(path, body)).json();
 }
 
-beforeAll(async () => {
-  const brokerPath = new URL("../broker.ts", import.meta.url).pathname;
-  const tmpDb = `/tmp/multiagents-knowledge-test-${Date.now()}.db`;
-  brokerProc = Bun.spawn(["bun", brokerPath], {
-    env: { ...process.env, MULTIAGENTS_PORT: String(BROKER_PORT), MULTIAGENTS_DB: tmpDb },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-
-  for (let i = 0; i < 50; i++) {
-    try {
-      const res = await fetch(`${BROKER_URL}/healthz`);
-      if (res.ok) break;
-    } catch { /* not ready */ }
-    await new Promise((r) => setTimeout(r, 200));
-  }
-});
-
-afterAll(() => {
-  brokerProc?.kill();
-});
+beforeAll(broker.start);
+afterAll(broker.dispose);
 
 /** Helper: create a session for knowledge tests */
 async function createKnowledgeSession() {
