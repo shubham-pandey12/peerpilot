@@ -45,14 +45,14 @@ const COMMAND_HELP: Record<string, string> = {
     pause [session-id]      Pause a session (holds messages, agents wait)
     archive <session-id>    Archive a completed session
     delete <session-id>     Permanently delete a session and all data
-    export <session-id>     Export session transcript as JSON
+    export <session-id>     Export session metadata as Markdown or JSON
 
   Examples:
     multiagents session create auth-feature
     multiagents session list
     multiagents session resume
     multiagents session pause
-    multiagents session export abc123 > transcript.json`,
+    multiagents session export abc123 --format json --output transcript.json`,
 
   "send": `multiagents send <target> <message>
 

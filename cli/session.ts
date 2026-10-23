@@ -10,6 +10,7 @@ import type { SessionFile } from "../shared/types.ts";
 import * as readline from "node:readline";
 import * as path from "node:path";
 import * as fs from "node:fs";
+import { parseArgs } from "node:util";
 
 const BROKER_PORT = resolveBrokerPort();
 const BROKER_URL = brokerUrl();
@@ -57,7 +58,7 @@ export async function sessionCommand(args: string[]): Promise<void> {
       await deleteSession(client, args[1]);
       break;
     case "export":
-      await exportSession(client, args[1]);
+      await exportSession(client, args.slice(1));
       break;
     default:
       console.log(`Usage: multiagents session <create|list|resume|pause|archive|delete|export> [args]`);
@@ -248,41 +249,26 @@ async function deleteSession(client: BrokerClient, sessionId?: string): Promise<
   }
 }
 
-async function exportSession(client: BrokerClient, sessionId?: string): Promise<void> {
-  const id = sessionId ?? readLocalSession()?.session_id;
-  if (!id) {
-    console.error("Usage: multiagents session export <session-id>");
-    process.exit(1);
+async function exportSession(client: BrokerClient, args: string[]): Promise<void> {
+  try {
+    const { positionals, values } = parseArgs({
+      args, allowPositionals: true, options: { format: { type: "string" }, output: { type: "string" } },
+    });
+    const id = positionals[0] ?? readLocalSession()?.session_id;
+    const format = values.format ?? "markdown";
+    if (!id || positionals.length > 1 || (format !== "markdown" && format !== "json")) {
+      throw new Error("Usage: multiagents session export <session-id> [--format markdown|json] [--output <file>]");
+    }
+    const { collectSessionExport, formatSessionMarkdown } = await import("./session-export.ts");
+    const data = await collectSessionExport(client, id);
+    const extension = format === "json" ? "json" : "md";
+    const basename = id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 100);
+    const filename = values.output ?? "session-" + basename + "-export." + extension;
+    const content = format === "json" ? JSON.stringify(data, null, 2) + "\n" : formatSessionMarkdown(data);
+    await fs.promises.writeFile(filename, content, { flag: "wx" });
+    console.log("Exported " + data.messages.length + " message records to " + filename);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
   }
-
-  const session = await client.getSession(id);
-  const messages = await client.getMessageLog(id, { limit: 10000 });
-  const slots = await client.listSlots(id);
-
-  // Build slot lookup
-  const slotMap = new Map(slots.map((s) => [s.id, s]));
-
-  // Format as markdown
-  let md = `# Session: ${session.name}\n\n`;
-  md += `- **ID:** ${session.id}\n`;
-  md += `- **Status:** ${session.status}\n`;
-  md += `- **Directory:** ${session.project_dir}\n`;
-  md += `- **Created:** ${new Date(session.created_at).toISOString()}\n\n`;
-
-  md += `## Agents\n\n`;
-  for (const s of slots) {
-    md += `- **Slot ${s.id}:** ${s.display_name ?? "unnamed"} (${s.agent_type}) — ${s.role ?? "no role"}\n`;
-  }
-
-  md += `\n## Message Log\n\n`;
-  for (const m of messages) {
-    const fromSlot = m.from_slot_id !== null ? slotMap.get(m.from_slot_id) : null;
-    const fromName = fromSlot?.display_name ?? m.from_id;
-    const time = formatTime(m.sent_at);
-    md += `**[${time}] ${fromName}** (${m.msg_type}):\n${m.text}\n\n---\n\n`;
-  }
-
-  const filename = `session-${id}-export.md`;
-  await Bun.write(filename, md);
-  console.log(`Exported ${messages.length} messages to ${filename}`);
 }
