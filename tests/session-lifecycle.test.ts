@@ -12,6 +12,8 @@
 
 import { test, expect, beforeAll, afterAll, describe } from "bun:test";
 
+import { join } from "node:path";
+import { mkdir } from "node:fs/promises";
 import { isolatedBroker } from "./helpers/isolated-broker.ts";
 
 const broker = isolatedBroker("peerpilot session-lifecycle ");
@@ -29,12 +31,12 @@ beforeAll(broker.start);
 afterAll(broker.dispose);
 
 // --- Helper: create a 3-agent session (Designer, Engineer, Reviewer) ---
-async function createTestSession() {
+async function createTestSession(projectDir = "/tmp/test-lifecycle") {
   const sessionId = uid("session");
   const session = await post("/sessions/create", {
     id: sessionId,
     name: "test-lifecycle",
-    project_dir: "/tmp/test-lifecycle",
+    project_dir: projectDir,
   });
 
   const designer = await post("/slots/create", {
@@ -62,7 +64,7 @@ async function createTestSession() {
   const designerPeer = await post("/register", {
     agent_type: "gemini",
     pid: 10001 + testCounter,
-    cwd: "/tmp/test-lifecycle",
+    cwd: projectDir,
     summary: "Designer starting",
     session_id: session.id,
     slot_id: designer.id,
@@ -70,7 +72,7 @@ async function createTestSession() {
   const engineerPeer = await post("/register", {
     agent_type: "claude",
     pid: 20001 + testCounter,
-    cwd: "/tmp/test-lifecycle",
+    cwd: projectDir,
     summary: "Engineer starting",
     session_id: session.id,
     slot_id: engineer.id,
@@ -78,7 +80,7 @@ async function createTestSession() {
   const reviewerPeer = await post("/register", {
     agent_type: "codex",
     pid: 30001 + testCounter,
-    cwd: "/tmp/test-lifecycle",
+    cwd: projectDir,
     summary: "Reviewer starting",
     session_id: session.id,
     slot_id: reviewer.id,
@@ -347,4 +349,53 @@ describe("Full session lifecycle", () => {
     // The orchestrator's auto-approve loop should detect this and auto-approve
     // the designer when it sees all reviewers are done.
   });
+});
+test("a disposable project completes request, feedback, resubmission and approval without duplicated events", async () => {
+  const project = join(broker.directory, "sample");
+  await mkdir(project);
+  const { session, engineer, reviewer } = await createTestSession(project);
+  const other = await createTestSession();
+  const id = session.id;
+  const plan = await post("/plan/create", {
+    session_id: id, title: "Greeting improvement", items: [{ label: "Handle blank names" }],
+  });
+  const item = plan.items[0].id;
+  const assign = (session_id: string, assigned_to_slot: number | null) =>
+    broker.request("/plan/assign-item", { session_id, item_id: item, assigned_to_slot });
+  expect((await assign(id, other.engineer.slot.id)).status).toBe(404);
+  expect((await assign(other.session.id, engineer.slot.id)).status).toBe(404);
+  expect((await assign(id, engineer.slot.id)).status).toBe(200);
+  expect((await post("/plan/get", { session_id: id })).items[0].assigned_name).toBe("Engineer");
+  expect((await broker.request("/plan/update-item", { session_id: other.session.id, item_id: item, status: "done" })).status).toBe(404);
+  expect((await broker.request("/plan/update-item", { item_id: item, status: "in_progress" })).status).toBe(200);
+
+  const sample = project + "/greeting.ts";
+  await Bun.write(sample, 'export const greet = (name: string) => "Hello " + (name || "friend");');
+  const submit = (summary: string) => post("/lifecycle/signal-done", {
+    session_id: id, peer_id: engineer.peer.id, summary,
+  });
+  const review = { session_id: id, peer_id: reviewer.peer.id, target_slot_id: engineer.slot.id };
+  const first = await Promise.all([submit("Added a fallback."), submit("Added a fallback.")]);
+  expect(first.map(result => result.notified_count).reduce((sum, count) => sum + count, 0)).toBe(2);
+  expect((await post("/plan/get", { session_id: id })).completion).toBe(100);
+
+  const feedback = { ...review, actionable: true, feedback: "Trim whitespace before applying the fallback." };
+  expect((await broker.request("/lifecycle/submit-feedback", { ...feedback, peer_id: other.reviewer.peer.id })).status).toBe(404);
+  expect((await post("/lifecycle/submit-feedback", feedback)).task_state).toBe("addressing_feedback");
+  expect((await post("/lifecycle/submit-feedback", feedback)).notified_count).toBe(0);
+  expect((await broker.request("/lifecycle/approve", review)).status).toBe(409);
+  expect((await post("/plan/get", { session_id: id })).items[0].status).toBe("in_progress");
+
+  await Bun.write(sample, 'export const greet = (name: string) => "Hello " + (name.trim() || "friend");');
+  const probe = Bun.spawnSync([process.execPath, "-e",
+    "import { greet } from './greeting.ts'; if (greet('   ') !== 'Hello friend') process.exit(1);"], { cwd: project });
+  expect(probe.exitCode).toBe(0);
+  expect((await submit("Verified the whitespace case.")).task_state).toBe("done_pending_review");
+  expect((await post("/lifecycle/approve", review)).task_state).toBe("approved");
+  expect((await post("/lifecycle/approve", review)).task_state).toBe("approved");
+  expect((await post("/plan/get", { session_id: id })).completion).toBe(100);
+
+  const history = await post("/message-log", { session_id: id, with_slot: reviewer.slot.id });
+  expect(history.map((entry: { msg_type: string }) => entry.msg_type)).toEqual(["review_request", "feedback", "review_request", "approval"]);
+  expect(history[2].text).toContain("resubmitted");
 });
