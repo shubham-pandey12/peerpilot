@@ -34,7 +34,7 @@ export async function collectSessionExport(client: BrokerClient, id: string) {
         status: allowed(item.status, ["pending", "in_progress", "done", "blocked"]),
       })),
     } : null,
-    messages: messages.filter(message => message.session_id === id).reverse().map(message => ({
+    messages: messages.filter(message => message.session_id === id).map(message => ({
       id: message.id, from: slotRef(message.from_slot_id), to: slotRef(message.to_slot_id),
       type: allowed(message.msg_type, ["chat", "role_assignment", "rename", "broadcast", "team_change", "control",
         "system", "task_complete", "review_request", "feedback", "approval", "release"]),

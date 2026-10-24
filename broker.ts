@@ -1363,7 +1363,7 @@ function handleMessageLog(body: { session_id: string } & MessageLogOptions) {
     LEFT JOIN slots s ON s.id = m.from_slot_id
     LEFT JOIN slots ts ON ts.id = m.to_slot_id
     WHERE ${conditions.join(" AND ")}
-    ORDER BY m.sent_at DESC
+    ORDER BY m.sent_at DESC, m.id DESC
     LIMIT ?
   `;
 

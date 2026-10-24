@@ -770,7 +770,7 @@
         feed.innerHTML = `<div class="empty">${agent || type || reviewing ? "No messages match these filters" : "No messages yet"}</div>`;
         return;
       }
-      feed.innerHTML = matched.reverse().map(({ message, from, to }) => {
+      feed.innerHTML = matched.map(({ message, from, to }) => {
         const fromName = agents.get(from) || "?";
         const isReview = reviewTypes.has(message.msg_type);
         const participant = isReview && to ? fromName + " → " + (agents.get(to) || "?") : fromName;
