@@ -21,6 +21,7 @@
 // ============================================================================
 
 import type { Subprocess } from "bun";
+import { existsSync } from "node:fs";
 import { log } from "../shared/utils.ts";
 
 type PipedSubprocess = Subprocess<"pipe", "pipe", "pipe">;
@@ -78,9 +79,9 @@ export function buildClaudeArgs(opts: ClaudeLaunchOptions): string[] {
   return args;
 }
 
-function defaultCommand(): string[] {
+export function claudeCommand(): string[] {
   const override = process.env.MULTIAGENTS_CLAUDE_COMMAND?.trim();
-  if (override) return override.split(/\s+/);
+  if (override) return existsSync(override) ? [override] : override.split(/\s+/);
   return ["claude"];
 }
 
@@ -166,7 +167,7 @@ export class ClaudeDriver {
    */
   static async spawn(opts: ClaudeDriverOptions): Promise<ClaudeDriver> {
     const args = buildClaudeArgs(opts);
-    const command = opts.command ?? defaultCommand();
+    const command = opts.command ?? claudeCommand();
     const proc = Bun.spawn([...command, ...args], {
       cwd: opts.cwd,
       stdin: "pipe",

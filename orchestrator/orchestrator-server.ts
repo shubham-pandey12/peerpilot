@@ -767,6 +767,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
             : "No agent CLIs found. Install claude, codex, or agy (Antigravity CLI) first.";
           const failedList = unavailable.map(u => `${u.name} (${u.type})`).join(", ");
           return {
+            isError: true,
             content: [{
               type: "text",
               text: `Cannot create team — the following agent CLIs are not installed: ${failedList}.\n\n${availableList}\n\nPlease adjust your team to only use available agent types, or install the missing CLIs.`,

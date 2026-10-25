@@ -19,7 +19,7 @@ import { DEFAULT_BROKER_PORT } from "../shared/constants.ts";
 import { resolveBrokerPort } from "../shared/broker-url.ts";
 import { FULL_PROTOCOL, SHORT_PROTOCOL } from "../adapters/protocol-text.ts";
 import { getStructuredRolePractices } from "../adapters/role-practices.ts";
-import { ClaudeDriver } from "./claude-driver.ts";
+import { ClaudeDriver, claudeCommand } from "./claude-driver.ts";
 import { CodexDriver } from "./codex-driver.ts";
 import { AntigravityDriver, antigravityCommand } from "./antigravity-driver.ts";
 import * as path from "node:path";
@@ -123,7 +123,7 @@ export async function detectAgent(type: AgentType): Promise<AgentDetection> {
   }
 
   // MULTIAGENTS_ANTIGRAVITY_COMMAND may name another binary plus leading arguments
-  const command = type === "antigravity" ? antigravityCommand() : [cmd];
+  const command = type === "antigravity" ? antigravityCommand() : type === "claude" ? claudeCommand() : [cmd];
   const binPath = Bun.which(command[0]!, { PATH: ENRICHED_PATH });
 
   if (!binPath) {
@@ -616,15 +616,20 @@ async function spawnClaudeAgent(
     driver = await ClaudeDriver.spawn({ ...spawnOpts, firstPrompt });
   }
 
-  await brokerClient.updateSlot({
-    id: identity.slotId,
-    context_patch: {
-      claude_session_id: driver.sessionId,
-      last_summary: `Starting: ${firstPrompt.slice(0, 100)}`,
-      last_status: "working",
-      updated_at: Date.now(),
-    },
-  });
+  try {
+    await brokerClient.updateSlot({
+      id: identity.slotId,
+      context_patch: {
+        claude_session_id: driver.sessionId,
+        last_summary: `Starting: ${firstPrompt.slice(0, 100)}`,
+        last_status: "working",
+        updated_at: Date.now(),
+      },
+    });
+  } catch (error) {
+    await driver.kill();
+    throw error;
+  }
 
   log(LOG_PREFIX, `Claude ${identity.name} (pid ${driver.pid}, session ${driver.sessionId}) started`);
 
