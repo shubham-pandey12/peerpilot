@@ -9,6 +9,8 @@ Built on [MCP (Model Context Protocol)](https://modelcontextprotocol.io/).
 
 [Windows quick start, MCP setup, and troubleshooting](docs/windows.md)
 
+[Team presets, review workflows, project memory, and session export](docs/workflows.md)
+
 ## What It Does
 
 ```
