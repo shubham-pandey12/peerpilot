@@ -448,6 +448,7 @@ Each agent receives role-specific best practices, tool discovery hints, and comp
         properties: {
           project_dir: { type: "string", description: "Absolute path where agents will work. Will be created if it does not exist." },
           session_name: { type: "string", description: "Short name for this session. Used to generate session_id." },
+          launch_key: { type: "string", description: "Stable key to prevent duplicate launches when retrying this team." },
           agents: {
             type: "array",
             items: {
@@ -719,6 +720,9 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
           throw new Error("Plan items need a label and must name a team member when assigned.");
         }
 
+        if (launch_key !== undefined && (typeof launch_key !== "string" || !launch_key.trim() || launch_key.length > 120)) {
+          throw new Error("Launch key must contain 1 to 120 characters.");
+        }
         const digest = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
         const fingerprint = launch_key ? digest([project_dir, session_name, agents, planItems]) : null;
         const requestedId = launch_key ? slugify(session_name) + "-" + digest([project_dir, launch_key]).slice(0, 16) : null;
@@ -1581,7 +1585,7 @@ async function callOrchestratorTool({ name, arguments: args }: { name: string; a
   }
 }
 
-server.setRequestHandler(CallToolRequestSchema, request => callOrchestratorTool(request.params));
+server.setRequestHandler(CallToolRequestSchema, (request, context) => callOrchestratorTool(request.params, context.signal));
 
 // --- Background loops ---
 
