@@ -459,6 +459,11 @@ test.skipIf(!browserPath)("browser renders live dashboard changes, reconnects an
     await click("#message-reset");
     expect(await evaluate("document.querySelector('#message-feed').textContent")).toContain("Hidden beta update");
 
+    await click("#review-only");
+    expect(await evaluate("document.querySelector('#message-feed').textContent")).not.toContain("Alpha chat");
+    expect(await evaluate("document.querySelector('#message-feed').textContent")).toContain("orchestrator → Beta");
+    await click("#message-reset");
+
     await openTab("plan");
     await waitFor("document.querySelector('#panel-plan').textContent.includes('No plan created')");
     const plan = await brokerPost("/plan/create", {
@@ -468,8 +473,29 @@ test.skipIf(!browserPath)("browser renders live dashboard changes, reconnects an
     await brokerPost("/plan/update-item", { item_id: plan.items[1].id, status: "blocked" });
     await waitFor("document.querySelector('.plan-item.blocked')?.textContent.includes('Unassigned')");
     expect(await evaluate("document.querySelector('.plan-assignee').textContent")).toBe("Alpha");
-    await brokerPost("/plan/update-item", { item_id: plan.items[0].id, status: "done" });
+    await click(".plan-item:first-child .plan-edit");
+    await choose("task-owner", String(beta.id));
+    await click("#save-task-owner");
+    await waitFor("document.querySelector('.plan-assignee').textContent === 'Beta'");
+    await choose("task-state", "done");
+    await click("#save-task-state");
     await waitFor("document.querySelector('progress')?.value === 50");
+    await click("#task-editor button:not([type])");
+
+    await openTab("knowledge");
+    await click("#open-note");
+    await evaluate("document.querySelector('#note-form [name=key]').value = 'Synthetic handoff'; " +
+      "document.querySelector('#note-form [name=slot_name]').value = 'Pat'; " +
+      "document.querySelector('#note-form [name=value]').value = 'Resume by checking the greeting test.'; " +
+      "document.querySelector('#note-form [name=category]').value = 'handoff'");
+    await click("#note-form [type=submit]");
+    await waitFor("document.querySelector('#note-result').textContent === 'Note saved.'");
+    await click("#close-note");
+    await waitFor("document.querySelector('#knowledge-entries').textContent.includes('Recorded by Pat')");
+    await choose("knowledge-category", "handoff");
+    await evaluate("document.querySelector('#knowledge-keyword').value = 'greeting'; document.querySelector('#knowledge-keyword').dispatchEvent(new Event('input'))");
+    await waitFor("document.querySelector('#knowledge-entries').textContent.includes('Synthetic handoff')");
+    await openTab("plan");
 
     await brokerPost("/slots/update", { id: beta.id, status: "connected", task_state: "addressing_feedback" });
     await waitFor("state.slots.some(slot => slot.display_name === 'Beta' && slot.status === 'connected')");
@@ -479,7 +505,7 @@ test.skipIf(!browserPath)("browser renders live dashboard changes, reconnects an
 
     for (const width of [1280, 360]) {
       await resize(width);
-      for (const tab of ["agents", "messages", "plan"]) {
+      for (const tab of ["agents", "messages", "knowledge", "plan"]) {
         await openTab(tab);
         expect(await evaluate("document.querySelector('#main').scrollWidth <= document.querySelector('#main').clientWidth")).toBe(true);
       }
