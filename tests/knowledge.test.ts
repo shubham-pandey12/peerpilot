@@ -247,3 +247,24 @@ describe("Knowledge Store — validation", () => {
     expect(result.entry.category).toBe("context");
   });
 });
+
+test("keyword and category search stays session-scoped and attributed notes survive restart", async () => {
+  const selected = await createKnowledgeSession();
+  const other = await createKnowledgeSession();
+  const note = { session_id: selected, key: "Greeting decision", value: "Trim the sample input 100%.", category: "handoff", slot_name: "Reviewer" };
+  expect((await broker.request("/knowledge/note", note)).status).toBe(201);
+  expect((await post("/knowledge/note", note)).action).toBe("unchanged");
+  expect((await broker.request("/knowledge/note", { ...note, value: "Replace the note" })).status).toBe(409);
+  expect((await broker.request("/knowledge/note", { ...note, session_id: "missing" })).status).toBe(404);
+  await post("/knowledge/note", { ...note, session_id: other, value: "Other-project contents." });
+  await post("/knowledge/put", { ...note, key: "Alternate", category: "decision" });
+  const search = { session_id: selected, keyword: "100%", category: "handoff" };
+  const results = await post("/knowledge/list", search);
+  expect(results).toHaveLength(1);
+  expect(results[0].created_by_name).toBe("Reviewer");
+  expect(await post("/knowledge/list", { ...search, keyword: "REVIEWER" })).toEqual(results);
+  expect(await post("/knowledge/list", { ...search, session_id: other })).toEqual([]);
+  await broker.stop();
+  await broker.start();
+  expect(await post("/knowledge/list", search)).toEqual(results);
+});
