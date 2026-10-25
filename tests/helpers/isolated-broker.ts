@@ -32,7 +32,8 @@ export function isolatedBroker(prefix: string) {
     throw new Error("Test broker did not become ready on " + url);
   }
   async function stop() {
-    if (processHandle?.exitCode === null) processHandle.kill();
+    // Fixtures register synthetic peer PIDs. Avoid the broker shutdown handler that signals peers.
+    if (processHandle?.exitCode === null) processHandle.kill("SIGKILL");
     await processHandle?.exited;
     processHandle = undefined;
   }
