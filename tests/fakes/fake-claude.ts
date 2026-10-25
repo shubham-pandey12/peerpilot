@@ -17,6 +17,10 @@ const log = (entry: unknown) => { if (logPath) fs.appendFileSync(logPath, JSON.s
 const out = (msg: unknown) => { process.stdout.write(JSON.stringify(msg) + "\n"); };
 
 const args = process.argv.slice(2);
+if (args.includes("--version")) { console.log("fake-claude 1.0"); process.exit(0); }
+if (process.env.FAKE_CLAUDE_FAIL_ROLE && process.env.MULTIAGENTS_ROLE === process.env.FAKE_CLAUDE_FAIL_ROLE) {
+  process.exit(3);
+}
 log({ argv: args });
 
 const resumeIdx = args.indexOf("--resume");
