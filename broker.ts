@@ -999,6 +999,9 @@ function handleDeleteSlot(body: { id: number }): { ok: boolean; deleted: boolean
 
 // --- File locks & ownership ---
 
+// Windows lock lookups must also find existing lock rows written with different path casing.
+const lockPathMatch = process.platform === "win32" ? "file_path = ? COLLATE NOCASE" : "file_path = ?";
+
 function handleAcquireFile(body: AcquireFileRequest): AcquireFileResult {
   const now = Date.now();
   const timeout = Math.min(body.timeout_ms ?? DEFAULT_LOCK_TIMEOUT_MS, MAX_LOCK_TIMEOUT_MS);
@@ -1026,13 +1029,13 @@ function handleAcquireFile(body: AcquireFileRequest): AcquireFileResult {
 
   // Check existing locks
   const existing = db.query(
-    "SELECT * FROM file_locks WHERE session_id = ? AND file_path = ? AND expires_at > ?"
-  ).get(body.session_id, filePath, now) as FileLock | null;
+    "SELECT * FROM file_locks WHERE session_id = ? AND " + lockPathMatch + " ORDER BY expires_at DESC LIMIT 1"
+  ).get(body.session_id, filePath) as FileLock | null;
 
-  if (existing) {
+  if (existing && existing.expires_at > now) {
     if (existing.held_by_slot === body.slot_id) {
       // Extend
-      db.run("UPDATE file_locks SET expires_at = ? WHERE id = ?", [expiresAt, existing.id]);
+      db.run("UPDATE file_locks SET expires_at = ?, held_by_peer = ? WHERE id = ?", [expiresAt, body.peer_id, existing.id]);
       return { status: "extended", expires_at: expiresAt, message: "Lock extended" };
     }
     const holderSlot = db.query("SELECT display_name FROM slots WHERE id = ?").get(existing.held_by_slot) as { display_name: string | null } | null;
@@ -1045,11 +1048,18 @@ function handleAcquireFile(body: AcquireFileRequest): AcquireFileResult {
     };
   }
 
-  // Acquire
-  db.run(
-    "INSERT INTO file_locks (session_id, file_path, held_by_slot, held_by_peer, acquired_at, expires_at, lock_type, purpose) VALUES (?, ?, ?, ?, ?, ?, 'exclusive', ?)",
-    [body.session_id, filePath, body.slot_id, body.peer_id, now, expiresAt, body.purpose ?? null]
-  );
+  if (existing) {
+    // Reuse an expired row immediately, even before periodic cleanup reaches it.
+    db.run(
+      "UPDATE file_locks SET held_by_slot = ?, held_by_peer = ?, acquired_at = ?, expires_at = ?, purpose = ? WHERE id = ?",
+      [body.slot_id, body.peer_id, now, expiresAt, body.purpose ?? null, existing.id],
+    );
+  } else {
+    db.run(
+      "INSERT INTO file_locks (session_id, file_path, held_by_slot, held_by_peer, acquired_at, expires_at, lock_type, purpose) VALUES (?, ?, ?, ?, ?, ?, 'exclusive', ?)",
+      [body.session_id, filePath, body.slot_id, body.peer_id, now, expiresAt, body.purpose ?? null],
+    );
+  }
   return { status: "acquired", expires_at: expiresAt, message: "Lock acquired" };
 }
 
@@ -1057,7 +1067,7 @@ function handleReleaseFile(body: ReleaseFileRequest): { ok: boolean } {
   // Normalize the file path and strip leading ../ segments
   const filePath = normalize(body.file_path).replace(/^(\.\.[/\\])+/, "");
   db.run(
-    "DELETE FROM file_locks WHERE session_id = ? AND file_path = ? AND held_by_peer = ?",
+    "DELETE FROM file_locks WHERE session_id = ? AND " + lockPathMatch + " AND held_by_peer = ?",
     [body.session_id, filePath, body.peer_id]
   );
   return { ok: true };
