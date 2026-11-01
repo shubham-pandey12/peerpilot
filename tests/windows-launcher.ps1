@@ -16,11 +16,19 @@ $common = @{
 }
 function Assert-True($condition, $message) { if (!$condition) { throw $message } }
 function Get-BrokerHealth { Invoke-RestMethod "http://127.0.0.1:$broker/health" -TimeoutSec 2 }
+function Get-DashboardHealth { Invoke-RestMethod "http://127.0.0.1:$web/health" -TimeoutSec 2 }
+
+function Assert-PortReleased($port) {
+    $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
+    $probe.ExclusiveAddressUse = $true
+    try { $probe.Start() } finally { $probe.Stop() }
+}
 
 $originalPath = $env:Path
 try {
     # Simulate a PowerShell session launched before WinGet updated PATH.
     $env:Path = "$env:SystemRoot\System32"
+    Assert-True (!(Get-Command bun.exe -ErrorAction SilentlyContinue)) "Bun is still on the test PATH."
     foreach ($service in @(@{ Name = 'broker'; Port = $broker }, @{ Name = 'dashboard'; Port = $web })) {
         $collision = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $service.Port)
         $collision.Start()
@@ -36,6 +44,8 @@ try {
     $output = & $launcher start @common
     Assert-True ($output -like "*http://127.0.0.1:$web*") 'Dashboard URL missing.'
     $health = Get-BrokerHealth
+    $dashboard = Get-DashboardHealth
+    Assert-True ($dashboard.service -eq 'peerpilot-dashboard') 'Dashboard health identity missing.'
     Assert-True ($health.service -eq 'peerpilot-broker') 'Broker health identity missing.'
     Assert-True (Test-Path -LiteralPath $common.DatabasePath) 'Temporary SQLite database missing.'
     $page = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$web/" -TimeoutSec 2
@@ -44,17 +54,24 @@ try {
     Assert-True (@($output -match ' healthy ').Count -eq 2) 'Expected two healthy services.'
     & $launcher start @common
     Assert-True ((Get-BrokerHealth).pid -eq $health.pid) 'Repeated start replaced the broker.'
+    Assert-True ((Get-DashboardHealth).pid -eq $dashboard.pid) 'Repeated start replaced the dashboard.'
     & $launcher restart @common
-    Assert-True ((Get-BrokerHealth).pid -ne $health.pid) 'Restart did not replace the broker.'
+    $newBroker = Get-BrokerHealth
+    $newDashboard = Get-DashboardHealth
+    Assert-True ($newBroker.pid -ne $health.pid) 'Restart did not replace the broker.'
+    Assert-True ($newDashboard.pid -ne $dashboard.pid) 'Restart did not replace the dashboard.'
+    Assert-True (!(Get-Process -Id $health.pid,$dashboard.pid -ErrorAction SilentlyContinue)) 'Restart left an original test process running.'
     & $launcher stop @common
-    foreach ($port in @($broker, $web)) {
-        $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
-        $probe.ExclusiveAddressUse = $true
-        try { $probe.Start() } finally { $probe.Stop() }
-    }
+    Assert-True (!(Get-Process -Id $newBroker.pid,$newDashboard.pid -ErrorAction SilentlyContinue)) 'Stop left a test process running.'
+    foreach ($port in @($broker, $web)) { Assert-PortReleased $port }
     Write-Output 'Windows launcher lifecycle passed.'
 } finally {
     $env:Path = $originalPath
     & $launcher stop @common
-    Remove-Item -LiteralPath $temp -Recurse -Force
+    $resolved = (Resolve-Path -LiteralPath $temp -ErrorAction Stop).ProviderPath
+    $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar)
+    if ([IO.Path]::GetDirectoryName($resolved) -ne $tempRoot -or $resolved -ne $temp) {
+        throw "Unexpected test directory: $resolved"
+    }
+    Remove-Item -LiteralPath $resolved -Recurse -Force
 }
