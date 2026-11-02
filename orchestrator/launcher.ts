@@ -20,7 +20,7 @@ import { resolveBrokerPort } from "../shared/broker-url.ts";
 import { FULL_PROTOCOL, SHORT_PROTOCOL } from "../adapters/protocol-text.ts";
 import { getStructuredRolePractices } from "../adapters/role-practices.ts";
 import { ClaudeDriver, claudeCommand } from "./claude-driver.ts";
-import { CodexDriver } from "./codex-driver.ts";
+import { CodexDriver, codexCommand } from "./codex-driver.ts";
 import { AntigravityDriver, antigravityCommand } from "./antigravity-driver.ts";
 import * as path from "node:path";
 import * as fs from "node:fs";
@@ -123,7 +123,9 @@ export async function detectAgent(type: AgentType): Promise<AgentDetection> {
   }
 
   // MULTIAGENTS_ANTIGRAVITY_COMMAND may name another binary plus leading arguments
-  const command = type === "antigravity" ? antigravityCommand() : type === "claude" ? claudeCommand() : [cmd];
+  const command = type === "antigravity" ? antigravityCommand()
+    : type === "claude" ? claudeCommand()
+    : type === "codex" ? codexCommand().slice(0, 1) : [cmd];
   const binPath = Bun.which(command[0]!, { PATH: ENRICHED_PATH });
 
   if (!binPath) {
@@ -151,7 +153,7 @@ export async function detectAgent(type: AgentType): Promise<AgentDetection> {
  */
 export function mcpServerCommand(agentType: AgentType): { command: string; args: string[] } {
   return {
-    command: "bun",
+    command: process.execPath,
     args: [CLI_PATH, "mcp-server", "--agent-type", agentType],
   };
 }
@@ -252,7 +254,7 @@ const isUnderMcpServer = (head: string, name: string) => head.startsWith(`[mcp_s
  * `multiagents` server that `multiagents setup` installs is left alone;
  * orchestrated threads switch it off themselves (see codexThreadConfig).
  */
-export function rewriteCodexMcpConfig(toml: string, peer: { args: string[]; port: string | null }): string {
+export function rewriteCodexMcpConfig(toml: string, peer: { command?: string; args: string[]; port: string | null }): string {
   const tables = tomlTables(toml);
   const hasStandalone = tables.some((t) => isMcpServerTable(t.head, "multiagents"));
   // Tool tables whose server is gone make Codex fail with "invalid transport".
@@ -260,7 +262,7 @@ export function rewriteCodexMcpConfig(toml: string, peer: { args: string[]; port
   const envLine = peer.port ? `env = { MULTIAGENTS_PORT = ${JSON.stringify(peer.port)} }\n` : "";
   // Agents run with approval_policy "never", under which Codex denies MCP tool
   // calls that would need approval; the team tools must be pre-approved.
-  const entry = `\n[mcp_servers."multiagents-peer"]\ncommand = "bun"\nargs = [${peer.args.map((a) => JSON.stringify(a)).join(", ")}]\ndefault_tools_approval_mode = "approve"\n${envLine}`;
+  const entry = `\n[mcp_servers."multiagents-peer"]\ncommand = ${JSON.stringify(peer.command ?? "bun")}\nargs = [${peer.args.map((a) => JSON.stringify(a)).join(", ")}]\ndefault_tools_approval_mode = "approve"\n${envLine}`;
   return kept.flatMap((t) => t.lines).join("\n").trimEnd() + "\n" + entry;
 }
 
@@ -270,10 +272,14 @@ export function codexThreadConfigFor(toml: string): Record<string, unknown> | un
   return tomlTables(toml).some((t) => isMcpServerTable(t.head, "multiagents")) ? { "mcp_servers.multiagents.enabled": false } : undefined;
 }
 
+function codexConfigDirectory(): string {
+  return process.env.CODEX_HOME || path.join(process.env.HOME ?? os.homedir(), ".codex");
+}
+
 /** Config overrides for a Codex thread the orchestrator drives. */
 export function codexThreadConfig(): Record<string, unknown> | undefined {
   try {
-    return codexThreadConfigFor(fs.readFileSync(path.join(process.env.HOME ?? os.homedir(), ".codex", "config.toml"), "utf-8"));
+    return codexThreadConfigFor(fs.readFileSync(path.join(codexConfigDirectory(), "config.toml"), "utf-8"));
   } catch {
     return undefined;
   }
@@ -316,7 +322,7 @@ export async function ensureMcpConfigs(projectDir: string, sessionId: string, ag
   // dropped. The ONLY way to inject MCP servers is the global config file.
   const portOverride = brokerPortOverride();
   if (writeCodex) {
-    const codexGlobalDir = path.join(process.env.HOME ?? os.homedir(), ".codex");
+    const codexGlobalDir = codexConfigDirectory();
     if (!fs.existsSync(codexGlobalDir)) fs.mkdirSync(codexGlobalDir, { recursive: true });
 
     const codexTomlPath = path.join(codexGlobalDir, "config.toml");
@@ -324,7 +330,7 @@ export async function ensureMcpConfigs(projectDir: string, sessionId: string, ag
     try { codexToml = await Bun.file(codexTomlPath).text(); } catch { /* ok */ }
 
     const codexMcp = mcpServerCommand("codex");
-    await Bun.write(codexTomlPath, rewriteCodexMcpConfig(codexToml, { args: codexMcp.args, port: portOverride }));
+    await Bun.write(codexTomlPath, rewriteCodexMcpConfig(codexToml, { ...codexMcp, port: portOverride }));
   }
 
   // --- Gemini: ~/.gemini/settings.json ---

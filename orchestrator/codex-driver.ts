@@ -18,6 +18,7 @@
 // thread/status/changed (idle/active + waitingOnApproval/waitingOnUserInput).
 // ============================================================================
 
+import { existsSync } from "node:fs";
 import type { Subprocess } from "bun";
 import { log } from "../shared/utils.ts";
 
@@ -95,9 +96,9 @@ function sandboxPolicyObject(sandbox: string, cwd?: string): Record<string, unkn
   }
 }
 
-function defaultCommand(): string[] {
+export function codexCommand(): string[] {
   const override = process.env.MULTIAGENTS_CODEX_COMMAND?.trim();
-  if (override) return override.split(/\s+/);
+  if (override) return existsSync(override) ? [override, "app-server"] : override.split(/\s+/);
   return ["codex", "app-server"];
 }
 
@@ -215,7 +216,7 @@ export class CodexDriver {
     opts: CodexSpawnOptions = {},
   ): Promise<CodexDriver> {
     const timeoutMs = opts.timeoutMs ?? 30_000;
-    const proc = Bun.spawn(opts.command ?? defaultCommand(), {
+    const proc = Bun.spawn(opts.command ?? codexCommand(), {
       cwd,
       stdin: "pipe",
       stdout: "pipe",
