@@ -9,15 +9,17 @@
 
 import { test, expect, beforeAll, afterAll, describe } from "bun:test";
 
-const BROKER_PORT = 17901;
-const BROKER_URL = `http://127.0.0.1:${BROKER_PORT}`;
-let brokerProc: import("bun").Subprocess | null = null;
+import { join } from "node:path";
+import { isolatedBroker } from "./helpers/isolated-broker.ts";
+
+const broker = isolatedBroker("peerpilot delivery ", { MULTIAGENTS_CLEANUP_INTERVAL_MS: "300" });
+const BROKER_URL = broker.url;
 let counter = 0;
 const dummies: import("bun").Subprocess[] = [];
 
 /** A live pid the broker may SIGTERM on shutdown without taking the test runner down. */
 function livePid(): number {
-  const proc = Bun.spawn(["sleep", "600"], { stdout: "ignore", stderr: "ignore" });
+  const proc = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 60_000)"], { stdout: "ignore", stderr: "ignore" });
   dummies.push(proc);
   return proc.pid;
 }
@@ -26,7 +28,7 @@ const uid = (prefix = "t") => `${prefix}-${Date.now()}-${++counter}`;
 
 /** A peer process that is alive now and can be killed so the cleanup loop finds it dead. */
 function mortalPeer(): { pid: number; die: () => Promise<void> } {
-  const proc = Bun.spawn(["sleep", "600"], { stdout: "ignore", stderr: "ignore" });
+  const proc = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 60_000)"], { stdout: "ignore", stderr: "ignore" });
   dummies.push(proc);
   return { pid: proc.pid, die: async () => { proc.kill("SIGKILL"); await proc.exited; } };
 }
@@ -41,38 +43,14 @@ async function waitForDisconnect(slotId: number): Promise<any> {
 }
 
 async function post(path: string, body: unknown): Promise<any> {
-  const res = await fetch(`${BROKER_URL}${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  return res.json();
+  return (await broker.request(path, body)).json();
 }
 
-beforeAll(async () => {
-  const brokerPath = new URL("../broker.ts", import.meta.url).pathname;
-  const tmpDb = `/tmp/multiagents-delivery-${Date.now()}.db`;
-  brokerProc = Bun.spawn(["bun", brokerPath], {
-    env: {
-      ...process.env,
-      MULTIAGENTS_PORT: String(BROKER_PORT),
-      MULTIAGENTS_DB: tmpDb,
-      MULTIAGENTS_CLEANUP_INTERVAL_MS: "300",
-    },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  for (let i = 0; i < 50; i++) {
-    try {
-      if ((await fetch(`${BROKER_URL}/health`)).ok) break;
-    } catch { /* not ready */ }
-    await Bun.sleep(100);
-  }
-});
-
-afterAll(() => {
-  for (const d of dummies) d.kill();
-  brokerProc?.kill();
+beforeAll(broker.start);
+afterAll(async () => {
+  for (const dummy of dummies) if (dummy.exitCode === null) dummy.kill();
+  await Promise.all(dummies.map(dummy => dummy.exited));
+  await broker.dispose();
 });
 
 /** Two live peers (pids that exist) in one session: A (claude) and B (codex). */
@@ -237,13 +215,38 @@ describe("messages follow the slot", () => {
   });
 });
 
+test("brokers retain a pending message across restart and acknowledge it after a peer reconnects", async () => {
+  const { sessionId, slotA, peerA, peerB } = await sessionWithTwoPeers();
+  await post("/knowledge/put", { session_id: sessionId, key: "handoff", value: "Review the disposable greeting." });
+  await post("/send-message", { from_id: peerB.id, to_id: peerA.id, text: "Review the greeting", session_id: sessionId });
+  const first = (await post("/poll-messages", { id: peerA.id, retain: true })).messages[0];
+  expect(first.acked_at).toBeNull();
+
+  await broker.stop();
+  await broker.start();
+  expect((await post("/sessions/get", { id: sessionId })).id).toBe(sessionId);
+  expect((await post("/knowledge/get", { session_id: sessionId, key: "handoff" })).value).toContain("disposable");
+
+  const successor = await post("/register", {
+    agent_type: "claude", pid: livePid(), cwd: broker.directory, summary: "",
+    git_root: null, tty: null, session_id: sessionId, slot_id: slotA.id,
+  });
+  const redelivered = await post("/poll-messages", { id: successor.id, retain: true });
+  expect(redelivered.messages.map((message: { id: number }) => message.id)).toEqual([first.id]);
+  expect((await post("/ack-messages", { ids: [first.id] })).acked).toBe(1);
+  await broker.stop();
+  await broker.start();
+  expect((await post("/poll-by-slot", { slot_id: slotA.id, retain: true })).messages).toEqual([]);
+  expect((await post("/message-log", { session_id: sessionId }))[0].acked_at).toBeTruthy();
+});
+
 describe("health", () => {
   test("reports the broker's pid and version so an updater can restart it without lsof", async () => {
     const health = (await (await fetch(`${BROKER_URL}/health`)).json()) as { status: string; peers: number; pid: number; version: string };
     const pkg = await Bun.file(new URL("../package.json", import.meta.url)).json();
     expect(health.status).toBe("ok");
     expect(typeof health.peers).toBe("number");
-    expect(health.pid).toBe(brokerProc!.pid);
+    expect(broker.pid).toBe(health.pid);
     expect(health.version).toBe(pkg.version);
   });
 });
@@ -259,7 +262,8 @@ describe("schema", () => {
 
   test("messages delivered before the ack column existed count as acked after migration", async () => {
     const { Database } = await import("bun:sqlite");
-    const dbPath = `/tmp/multiagents-migrate-${Date.now()}.db`;
+    const legacy = isolatedBroker("peerpilot legacy delivery ");
+    const dbPath = join(legacy.directory, "peers.db");
     const old = new Database(dbPath);
     old.run("CREATE TABLE peers (id TEXT PRIMARY KEY, pid INTEGER NOT NULL, cwd TEXT NOT NULL, git_root TEXT, tty TEXT, summary TEXT NOT NULL DEFAULT '', registered_at TEXT NOT NULL, last_seen TEXT NOT NULL, session_id TEXT, slot_id INTEGER, agent_type TEXT DEFAULT 'claude', status TEXT DEFAULT 'idle')");
     old.run("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, from_id TEXT NOT NULL, to_id TEXT NOT NULL, text TEXT NOT NULL, sent_at TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0, session_id TEXT, from_slot_id INTEGER, to_slot_id INTEGER, msg_type TEXT DEFAULT 'chat', delivered_at TEXT, held INTEGER DEFAULT 0)");
@@ -271,21 +275,15 @@ describe("schema", () => {
     old.run("INSERT INTO messages (from_id, to_id, text, sent_at, delivered, session_id, to_slot_id, msg_type) VALUES ('cx-x', 'cl-old', 'never delivered', ?, 0, 'old-session', 9, 'chat')", [now]);
     old.close();
 
-    const port = 17906;
-    const brokerPath = new URL("../broker.ts", import.meta.url).pathname;
-    const proc = Bun.spawn(["bun", brokerPath], { env: { ...process.env, MULTIAGENTS_PORT: String(port), MULTIAGENTS_DB: dbPath }, stdout: "pipe", stderr: "pipe" });
     try {
-      for (let i = 0; i < 50; i++) {
-        try { if ((await fetch(`http://127.0.0.1:${port}/health`)).ok) break; } catch { /* not ready */ }
-        await Bun.sleep(100);
-      }
-      const postThere = async (path: string, body: unknown): Promise<any> => (await fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
+      await legacy.start();
+      const postThere = async (path: string, body: unknown): Promise<any> => (await legacy.request(path, body)).json();
       const peek = await postThere("/peek-undelivered", { slot_id: 9 });
       expect(peek.count).toBe(1);
       const polled = await postThere("/poll-messages", { id: "cl-old", retain: true });
       expect(polled.messages.map((m: any) => m.text)).toEqual(["never delivered"]);
     } finally {
-      proc.kill();
+      await legacy.dispose();
     }
   });
 });

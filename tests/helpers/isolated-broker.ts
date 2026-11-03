@@ -4,12 +4,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Subprocess } from "bun";
 
-export function isolatedBroker(prefix: string) {
+export function isolatedBroker(prefix: string, options: Record<string, string> = {}) {
   const directory = mkdtempSync(join(tmpdir(), prefix));
   const reservation = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const port = reservation.port;
   const url = "http://127.0.0.1:" + port;
-  const env = { ...process.env, MULTIAGENTS_PORT: String(port), MULTIAGENTS_DB: join(directory, "peers.db") };
+  const env = { ...process.env, ...options, MULTIAGENTS_PORT: String(port), MULTIAGENTS_DB: join(directory, "peers.db") };
   let processHandle: Subprocess | undefined;
   let reserved = true;
   async function start() {
@@ -48,5 +48,5 @@ export function isolatedBroker(prefix: string) {
       body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
     });
   }
-  return { directory, env, url, start, stop, dispose, request };
+  return { directory, env, url, start, stop, dispose, request, get pid() { return processHandle?.pid; } };
 }
