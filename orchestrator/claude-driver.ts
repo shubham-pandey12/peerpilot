@@ -21,8 +21,7 @@
 // ============================================================================
 
 import type { Subprocess } from "bun";
-import { existsSync } from "node:fs";
-import { log } from "../shared/utils.ts";
+import { log, resolveCliCommand } from "../shared/utils.ts";
 
 type PipedSubprocess = Subprocess<"pipe", "pipe", "pipe">;
 
@@ -80,9 +79,7 @@ export function buildClaudeArgs(opts: ClaudeLaunchOptions): string[] {
 }
 
 export function claudeCommand(): string[] {
-  const override = process.env.MULTIAGENTS_CLAUDE_COMMAND?.trim();
-  if (override) return existsSync(override) ? [override] : override.split(/\s+/);
-  return ["claude"];
+  return resolveCliCommand(process.env.MULTIAGENTS_CLAUDE_COMMAND, ["claude"]);
 }
 
 function textOf(message: unknown): string {

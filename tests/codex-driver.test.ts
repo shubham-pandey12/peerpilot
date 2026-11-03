@@ -5,22 +5,27 @@
  */
 
 import { test, expect, describe, afterEach } from "bun:test";
+import { fileURLToPath } from "node:url";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { CodexDriver } from "../orchestrator/codex-driver.ts";
 
-const FAKE = new URL("./fakes/fake-codex-app-server.ts", import.meta.url).pathname;
+const FAKE = fileURLToPath(new URL("./fakes/fake-codex-app-server.ts", import.meta.url));
 const drivers: CodexDriver[] = [];
+
+const directories: string[] = [];
 
 afterEach(async () => {
   for (const d of drivers.splice(0)) await d.kill();
+  for (const dir of directories.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 });
 
 async function spawnFake() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-driver-"));
+  directories.push(dir);
   const logPath = path.join(dir, "fake.log");
-  const driver = await CodexDriver.spawn(dir, { ...process.env, FAKE_CODEX_LOG: logPath }, { command: ["bun", FAKE] });
+  const driver = await CodexDriver.spawn(dir, { ...process.env, FAKE_CODEX_LOG: logPath }, { command: [process.execPath, FAKE] });
   drivers.push(driver);
   const entries = () => fs.existsSync(logPath)
     ? fs.readFileSync(logPath, "utf-8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
@@ -99,7 +104,8 @@ describe("CodexDriver turn results", () => {
   test("a failed turn rejects with the server's error message", async () => {
     const { driver, dir } = await spawnFake();
     const first = await driver.startSession({ prompt: "warm up", cwd: dir });
-    await expect(driver.reply(first.threadId, "SCENARIO:fail")).rejects.toThrow(/boom: simulated model error/);
+    const failure = await driver.reply(first.threadId, "SCENARIO:fail").then(() => null, (error: Error) => error);
+    expect(failure?.message).toContain("boom: simulated model error");
     expect(driver.activeTurnId).toBeNull();
   });
 

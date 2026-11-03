@@ -5,25 +5,30 @@
  */
 
 import { test, expect, describe, afterEach } from "bun:test";
+import { fileURLToPath } from "node:url";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { AntigravityDriver, buildAntigravityArgs, EARLY_EVENT_LIMIT } from "../orchestrator/antigravity-driver.ts";
 
-const FAKE = new URL("./fakes/fake-agy.ts", import.meta.url).pathname;
+const FAKE = fileURLToPath(new URL("./fakes/fake-agy.ts", import.meta.url));
 const drivers: AntigravityDriver[] = [];
+
+const directories: string[] = [];
 
 afterEach(async () => {
   for (const d of drivers.splice(0)) await d.kill();
+  for (const dir of directories.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 });
 
 async function spawnFake(extra: Partial<Parameters<typeof AntigravityDriver.spawn>[0]> = {}, env: Record<string, string> = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-driver-"));
+  directories.push(dir);
   const logPath = path.join(dir, "fake.log");
   const driver = await AntigravityDriver.spawn({
     cwd: dir,
     env: { ...process.env, FAKE_AGY_LOG: logPath, ...env },
-    command: ["bun", FAKE],
+    command: [process.execPath, FAKE],
     ...extra,
   });
   drivers.push(driver);
@@ -180,7 +185,8 @@ describe("AntigravityDriver turns", () => {
     expect((await next).content).toBe("done: after the failure\n");
   });
 
-  test("a result that arrives after the exit settles only its own turn, not the prompts queued behind it", async () => {
+  // This fixture relies on a POSIX grandchild keeping the parent stdout pipe open.
+  test.skipIf(process.platform === "win32")("a result that arrives after the exit settles only its own turn, not the prompts queued behind it", async () => {
     const { driver } = await spawnFake();
     const first = driver.send("SLEEP:300 DIEAFTER", { echoTimeoutMs: Infinity });
     const second = driver.send("never started", { echoTimeoutMs: Infinity });

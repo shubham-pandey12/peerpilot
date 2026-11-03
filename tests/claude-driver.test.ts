@@ -5,28 +5,33 @@
  */
 
 import { test, expect, describe, afterEach } from "bun:test";
+import { fileURLToPath } from "node:url";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { ClaudeDriver, buildClaudeArgs } from "../orchestrator/claude-driver.ts";
 
-const FAKE = new URL("./fakes/fake-claude.ts", import.meta.url).pathname;
+const FAKE = fileURLToPath(new URL("./fakes/fake-claude.ts", import.meta.url));
 const drivers: ClaudeDriver[] = [];
+
+const directories: string[] = [];
 
 afterEach(async () => {
   for (const d of drivers.splice(0)) await d.kill();
+  for (const dir of directories.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 });
 
 const MCP = { mcpServers: { "multiagents-peer": { command: "bun", args: ["x"], alwaysLoad: true } } };
 
 async function spawnFake(extra: Partial<Parameters<typeof ClaudeDriver.spawn>[0]> = {}, env: Record<string, string> = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-driver-"));
+  directories.push(dir);
   const logPath = path.join(dir, "fake.log");
   const driver = await ClaudeDriver.spawn({
     cwd: dir,
     env: { ...process.env, FAKE_CLAUDE_LOG: logPath, ...env },
     mcpConfig: MCP,
-    command: ["bun", FAKE],
+    command: [process.execPath, FAKE],
     ...extra,
   });
   drivers.push(driver);

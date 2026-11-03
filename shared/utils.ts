@@ -2,6 +2,7 @@
 // multiagents — Shared Utilities
 // ============================================================================
 
+import { existsSync } from "node:fs";
 import type { AgentType } from "./types.ts";
 import { AGENT_ID_PREFIXES } from "./constants.ts";
 
@@ -131,4 +132,18 @@ export function processStartTime(pid: number): string | null {
   } catch {
     return null;
   }
+}
+
+
+/** A CLI override can be an executable path, a JSON argv array, or legacy whitespace-delimited arguments. */
+export function resolveCliCommand(override: string | undefined, fallback: string[], executableArgs: string[] = []): string[] {
+  const text = override?.trim();
+  if (!text) return fallback;
+  if (existsSync(text)) return [text, ...executableArgs];
+  if (!text.startsWith("[")) return text.split(/\s+/);
+  const argv: unknown = JSON.parse(text);
+  if (!Array.isArray(argv) || !argv.length || argv.some(arg => typeof arg !== "string") || !argv[0]) {
+    throw new Error("CLI command override must be an executable path or a JSON argv array.");
+  }
+  return argv as string[];
 }

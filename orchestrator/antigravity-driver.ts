@@ -23,7 +23,7 @@
 // ============================================================================
 
 import type { Subprocess } from "bun";
-import { log } from "../shared/utils.ts";
+import { log, resolveCliCommand } from "../shared/utils.ts";
 
 type PipedSubprocess = Subprocess<"pipe", "pipe", "pipe">;
 
@@ -81,9 +81,7 @@ export function buildAntigravityArgs(opts: AntigravityLaunchOptions): string[] {
 }
 
 export function antigravityCommand(): string[] {
-  const override = process.env.MULTIAGENTS_ANTIGRAVITY_COMMAND?.trim();
-  if (override) return override.split(/\s+/);
-  return ["agy"];
+  return resolveCliCommand(process.env.MULTIAGENTS_ANTIGRAVITY_COMMAND, ["agy"]);
 }
 
 export class AntigravityDriver {

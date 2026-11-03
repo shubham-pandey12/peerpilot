@@ -18,9 +18,8 @@
 // thread/status/changed (idle/active + waitingOnApproval/waitingOnUserInput).
 // ============================================================================
 
-import { existsSync } from "node:fs";
 import type { Subprocess } from "bun";
-import { log } from "../shared/utils.ts";
+import { log, resolveCliCommand } from "../shared/utils.ts";
 
 /** Subprocess type with all stdio set to "pipe". */
 type PipedSubprocess = Subprocess<"pipe", "pipe", "pipe">;
@@ -97,9 +96,7 @@ function sandboxPolicyObject(sandbox: string, cwd?: string): Record<string, unkn
 }
 
 export function codexCommand(): string[] {
-  const override = process.env.MULTIAGENTS_CODEX_COMMAND?.trim();
-  if (override) return existsSync(override) ? [override, "app-server"] : override.split(/\s+/);
-  return ["codex", "app-server"];
+  return resolveCliCommand(process.env.MULTIAGENTS_CODEX_COMMAND, ["codex", "app-server"], ["app-server"]);
 }
 
 /**
@@ -359,12 +356,13 @@ export class CodexDriver {
   }
 
   async kill(): Promise<void> {
-    if (!this._alive) return;
     this.stopHeartbeat();
-    try {
-      this.proc.kill();
-    } catch { /* already dead */ }
-    this._alive = false;
+    if (this._alive) {
+      try { this.proc.kill(); } catch (error) {
+        if (this.proc.exitCode === null) throw error;
+      }
+    }
+    await this.proc.exited;
   }
 
   // --- Turn lifecycle ---
