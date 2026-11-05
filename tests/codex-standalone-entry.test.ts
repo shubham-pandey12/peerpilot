@@ -7,6 +7,7 @@
  * with "invalid transport").
  */
 
+import { fileURLToPath } from "node:url";
 import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -14,7 +15,7 @@ import * as path from "node:path";
 import { rewriteCodexMcpConfig, codexThreadConfigFor, launchAgent } from "../orchestrator/launcher.ts";
 import { respawnAgent } from "../orchestrator/recovery.ts";
 
-const FAKE_CODEX = new URL("./fakes/fake-codex-app-server.ts", import.meta.url).pathname;
+const FAKE_CODEX = fileURLToPath(new URL("./fakes/fake-codex-app-server.ts", import.meta.url));
 const PEER = { args: ["/install/cli.ts", "mcp-server", "--agent-type", "codex"], port: null as string | null };
 const DISABLE_STANDALONE = { "mcp_servers.multiagents.enabled": false };
 
@@ -106,24 +107,33 @@ describe("codexThreadConfigFor", () => {
 });
 
 describe("Codex threads started by the orchestrator", () => {
-  const configPath = path.join(process.env.HOME ?? "", ".codex", "config.toml");
-  const saved = { config: null as string | null, command: process.env.MULTIAGENTS_CODEX_COMMAND, log: process.env.FAKE_CODEX_LOG };
+  let configPath = "";
+  const keys = ["CODEX_HOME", "MULTIAGENTS_CODEX_COMMAND", "FAKE_CODEX_LOG"] as const;
+  let original: Record<string, string | undefined> = {};
   const kills: Array<() => Promise<void>> = [];
   let projectDir = "";
   let logPath = "";
 
   beforeEach(() => {
-    try { saved.config = fs.readFileSync(configPath, "utf-8"); } catch { saved.config = null; }
-    projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-standalone-"));
+    original = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+    projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex standalone "));
+    const configDirectory = path.join(projectDir, "isolated settings");
+    process.env.CODEX_HOME = configDirectory;
+    configPath = path.join(configDirectory, "config.toml");
     logPath = path.join(projectDir, "fake-codex.log");
-    process.env.MULTIAGENTS_CODEX_COMMAND = `bun ${FAKE_CODEX}`;
+    process.env.MULTIAGENTS_CODEX_COMMAND = JSON.stringify([process.execPath, FAKE_CODEX]);
     process.env.FAKE_CODEX_LOG = logPath;
   });
   afterEach(async () => {
-    for (const kill of kills.splice(0)) await kill();
-    if (saved.config !== null) fs.writeFileSync(configPath, saved.config); else fs.rmSync(configPath, { force: true });
-    if (saved.command === undefined) delete process.env.MULTIAGENTS_CODEX_COMMAND; else process.env.MULTIAGENTS_CODEX_COMMAND = saved.command;
-    if (saved.log === undefined) delete process.env.FAKE_CODEX_LOG; else process.env.FAKE_CODEX_LOG = saved.log;
+    try {
+      for (const kill of kills.splice(0)) await kill();
+      if (projectDir) fs.rmSync(projectDir, { recursive: true, force: true, maxRetries: 5 });
+    } finally {
+      for (const key of keys) {
+        const value = original[key];
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
+    }
   });
 
   const writeConfig = (toml: string) => {
@@ -162,6 +172,7 @@ describe("Codex threads started by the orchestrator", () => {
 
     expect((await request("thread/start")).params.config).toEqual(DISABLE_STANDALONE);
     const config = fs.readFileSync(configPath, "utf-8");
+    expect(config).toContain("command = " + JSON.stringify(process.execPath));
     expect(config).toContain(STANDALONE);
     expect(config).toContain("[features]\nmemories = true");
     expect(peerSections(config)).toHaveLength(1);
