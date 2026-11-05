@@ -257,6 +257,7 @@
     }
     .stat-value { font-size: 24px; font-weight: 700; }
     .stat-label { font-size: 12px; color: var(--text-dim); margin-top: 2px; }
+    .guardrail-progress { width: 100%; height: 6px; accent-color: var(--accent); }
 
     /* --- Files table --- */
     .table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -687,8 +688,9 @@
         const summary = peer?.summary ?? (slot.context_snapshot ? (() => {
           try { return JSON.parse(slot.context_snapshot)?.last_summary; } catch { return null; }
         })() : null);
-        const tokens = (slot.input_tokens || slot.output_tokens)
-          ? `<div style="font-size:11px;color:var(--text-muted);margin-top:4px">${fmtTokens(slot.input_tokens ?? 0)} in / ${fmtTokens(slot.output_tokens ?? 0)} out</div>`
+        const cached = slot.cache_read_tokens ?? 0;
+        const tokens = (slot.input_tokens || slot.output_tokens || cached)
+          ? `<div class="agent-task">${fmtTokens(slot.input_tokens ?? 0)} in / ${fmtTokens(slot.output_tokens ?? 0)} out${cached ? " / " + fmtTokens(cached) + " cached" : ""}</div>`
           : "";
         const connection = agentConnection(slot);
         return `<div class="agent-card">
@@ -1017,6 +1019,7 @@
       const approved = state.slots.filter(s => s.task_state === "approved" || s.task_state === "released").length;
       const totalIn = state.slots.reduce((a, s) => a + (s.input_tokens ?? 0), 0);
       const totalOut = state.slots.reduce((a, s) => a + (s.output_tokens ?? 0), 0);
+      const cacheRead = state.slots.reduce((a, s) => a + (s.cache_read_tokens ?? 0), 0);
 
       const statsCards = [
         { value: connected, label: "Connected Agents", color: "var(--green)" },
@@ -1025,6 +1028,7 @@
         { value: state.messages.length, label: "Messages", color: "var(--cyan)" },
         { value: fmtTokens(totalIn), label: "Input Tokens", color: "var(--purple)" },
         { value: fmtTokens(totalOut), label: "Output Tokens", color: "var(--purple)" },
+        { value: fmtTokens(cacheRead), label: "Cached Input Tokens", color: "var(--purple)" },
       ];
 
       const cardsHtml = statsCards.map(s =>
@@ -1041,7 +1045,7 @@
             const color = g.status === "triggered" ? "var(--red)" : g.status === "warning" ? "var(--yellow)" : "var(--green)";
             return `<div style="margin-bottom:10px">
               <div style="display:flex;justify-content:space-between;font-size:13px"><span>${esc(g.label)}</span><span style="color:${color}">${g.current_value}/${g.default_value} ${g.unit ?? ""}</span></div>
-              <div class="progress-bar" style="margin-top:4px"><div class="progress-fill" style="width:${pct}%;background:${color}"></div></div>
+              <progress class="guardrail-progress" max="100" value="${pct}" aria-label="Guardrail utilization"></progress>
             </div>`;
           }).join("")}</div></div>`;
       }

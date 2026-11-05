@@ -464,6 +464,23 @@ test.skipIf(!browserPath)("browser renders live dashboard changes, reconnects an
     expect(await evaluate("document.querySelector('#message-feed').textContent")).toContain("orchestrator → Beta");
     await click("#message-reset");
 
+    const usage = [
+      { id: alpha.id, input_tokens: 120, output_tokens: 30, cache_read_tokens: 10 },
+      { id: alpha.id, input_tokens: 50, output_tokens: 12, cache_read_tokens: 4 },
+      { id: beta.id, input_tokens: 22, output_tokens: 8, cache_read_tokens: 5 },
+    ];
+    for (const update of usage) await brokerPost("/slots/update", update);
+    await openTab("stats");
+    const brokerSlots = await brokerPost("/slots/list", { session_id: sessionId });
+    const dashboardTotals: Record<string, number> = {};
+    for (const [label, field] of [["Input Tokens", "input_tokens"], ["Output Tokens", "output_tokens"], ["Cached Input Tokens", "cache_read_tokens"]] as const) {
+      const total = brokerSlots.reduce((sum: number, slot: Record<string, number>) => sum + (slot[field] ?? 0), 0);
+      dashboardTotals[label] = total;
+      await waitFor("[...document.querySelectorAll('.stat-card')].some(card => card.querySelector('.stat-label').textContent === "
+        + JSON.stringify(label) + " && Number(card.querySelector('.stat-value').textContent) === " + total + ")");
+    }
+    expect(dashboardTotals).toEqual({ "Input Tokens": 192, "Output Tokens": 50, "Cached Input Tokens": 19 });
+
     await openTab("plan");
     await waitFor("document.querySelector('#panel-plan').textContent.includes('No plan created')");
     const plan = await brokerPost("/plan/create", {
