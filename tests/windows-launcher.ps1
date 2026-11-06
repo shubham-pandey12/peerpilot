@@ -41,6 +41,25 @@ try {
         } finally { $collision.Stop() }
     }
 
+    [IO.Directory]::CreateDirectory($temp) | Out-Null
+    $stateFile = Join-Path $temp 'processes.json'
+    @{
+        Root = Split-Path -Parent (Split-Path -Parent $launcher)
+        BrokerPort = $broker; DashboardPort = $web
+        Processes = @(@{ Name = 'broker'; Id = $PID; StartTicks = '1' })
+    } | ConvertTo-Json | Set-Content -LiteralPath $stateFile -Encoding UTF8
+    & $launcher stop @common
+    Assert-True (!(Test-Path -LiteralPath $stateFile)) 'Stop did not clear stale process state.'
+
+    # A directory in place of SQLite forces startup to fail after the executable is found.
+    $invalid = $common.Clone()
+    $invalid.DatabasePath = $temp
+    $reported = $false
+    try { & $launcher start @invalid } catch { $reported = $_.Exception.Message -like '*broker*.stderr.log*' }
+    Assert-True $reported 'Failed startup did not identify the broker log.'
+    Assert-True (!(Test-Path -LiteralPath $stateFile)) 'Failed startup left a process record.'
+    foreach ($port in @($broker, $web)) { Assert-PortReleased $port }
+
     $output = & $launcher start @common
     Assert-True ($output -like "*http://127.0.0.1:$web*") 'Dashboard URL missing.'
     $health = Get-BrokerHealth
