@@ -9,7 +9,7 @@
 
 import { test, expect, beforeAll, afterAll, afterEach, describe } from "bun:test";
 import * as fs from "node:fs";
-import * as os from "node:os";
+import { fileURLToPath } from "node:url";
 import * as path from "node:path";
 import { BrokerClient } from "../shared/broker-client.ts";
 import { ClaudeDriver } from "../orchestrator/claude-driver.ts";
@@ -17,28 +17,20 @@ import { CodexDriver } from "../orchestrator/codex-driver.ts";
 import { AntigravityDriver } from "../orchestrator/antigravity-driver.ts";
 import { deliverPendingMessages, formatForwardedMessages, type DriverSlot } from "../orchestrator/delivery.ts";
 
-const BROKER_PORT = 17903;
-const BROKER_URL = `http://127.0.0.1:${BROKER_PORT}`;
-const FAKE_CLAUDE = new URL("./fakes/fake-claude.ts", import.meta.url).pathname;
-const FAKE_CODEX = new URL("./fakes/fake-codex-app-server.ts", import.meta.url).pathname;
-const FAKE_AGY = new URL("./fakes/fake-agy.ts", import.meta.url).pathname;
-const brokerClient = new BrokerClient(BROKER_URL);
-let brokerProc: import("bun").Subprocess | null = null;
+import { isolatedBroker } from "./helpers/isolated-broker.ts";
+
+const broker = isolatedBroker("peerpilot forward ");
+const FAKE_CLAUDE = fileURLToPath(new URL("./fakes/fake-claude.ts", import.meta.url));
+const FAKE_CODEX = fileURLToPath(new URL("./fakes/fake-codex-app-server.ts", import.meta.url));
+const FAKE_AGY = fileURLToPath(new URL("./fakes/fake-agy.ts", import.meta.url));
+const brokerClient = new BrokerClient(broker.url);
 let counter = 0;
-const dummies: import("bun").Subprocess[] = [];
 const cleanups: Array<() => Promise<void>> = [];
 
 const uid = (prefix = "t") => `${prefix}-${Date.now()}-${++counter}`;
 
-function livePid(): number {
-  const proc = Bun.spawn(["sleep", "600"], { stdout: "ignore", stderr: "ignore" });
-  dummies.push(proc);
-  return proc.pid;
-}
-
-async function post(path: string, body: unknown): Promise<any> {
-  const res = await fetch(`${BROKER_URL}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  return res.json();
+async function post(route: string, body: unknown): Promise<any> {
+  return (await broker.request(route, body)).json();
 }
 
 async function waitFor(cond: () => boolean | Promise<boolean>, timeoutMs = 5000): Promise<void> {
@@ -49,35 +41,22 @@ async function waitFor(cond: () => boolean | Promise<boolean>, timeoutMs = 5000)
   }
 }
 
-beforeAll(async () => {
-  const brokerPath = new URL("../broker.ts", import.meta.url).pathname;
-  brokerProc = Bun.spawn(["bun", brokerPath], {
-    env: { ...process.env, MULTIAGENTS_PORT: String(BROKER_PORT), MULTIAGENTS_DB: `/tmp/multiagents-delivery-loop-${Date.now()}.db` },
-    stdout: "pipe", stderr: "pipe",
-  });
-  for (let i = 0; i < 50; i++) {
-    try { if ((await fetch(`${BROKER_URL}/health`)).ok) break; } catch { /* not ready */ }
-    await Bun.sleep(100);
-  }
-});
+beforeAll(broker.start);
 
 afterEach(async () => {
   for (const c of cleanups.splice(0)) await c();
 });
 
-afterAll(() => {
-  for (const d of dummies) d.kill();
-  brokerProc?.kill();
-});
+afterAll(broker.dispose);
 
 /** A session with a driver-managed slot (no peer) and a registered sender peer. */
 async function slotWithSender(agentType: "claude" | "codex" | "antigravity") {
   const sessionId = uid("s");
-  await post("/sessions/create", { id: sessionId, name: "loop", project_dir: "/tmp/loop" });
+  await post("/sessions/create", { id: sessionId, name: "loop", project_dir: broker.directory });
   const slot = await post("/slots/create", { session_id: sessionId, agent_type: agentType, display_name: "Engineer", role: "Software Engineer" });
   await post("/slots/update", { id: slot.id, status: "connected" });
   const senderSlot = await post("/slots/create", { session_id: sessionId, agent_type: "codex", display_name: "Reviewer", role: "Code Reviewer" });
-  const sender = await post("/register", { agent_type: "codex", pid: livePid(), cwd: "/tmp/loop", git_root: null, tty: null, summary: "", session_id: sessionId, slot_id: senderSlot.id });
+  const sender = await post("/register", { agent_type: "codex", pid: process.pid, cwd: broker.directory, git_root: null, tty: null, summary: "", session_id: sessionId, slot_id: senderSlot.id });
   const send = (text: string, msg_type = "chat") => post("/send-message", { from_id: sender.id, to_slot_id: slot.id, text, msg_type, session_id: sessionId });
   const unacked = async () => (await post("/peek-undelivered", { slot_id: slot.id })).count as number;
   const log = async () => (await post("/message-log", { session_id: sessionId })) as Array<{ text: string; delivered: number; acked_at: string | null }>;
@@ -85,9 +64,9 @@ async function slotWithSender(agentType: "claude" | "codex" | "antigravity") {
 }
 
 async function fakeClaude() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "delivery-claude-"));
+  const dir = fs.mkdtempSync(path.join(broker.directory, "delivery-claude-"));
   const logPath = path.join(dir, "fake.log");
-  const driver = await ClaudeDriver.spawn({ cwd: dir, env: { ...process.env, FAKE_CLAUDE_LOG: logPath }, mcpConfig: { mcpServers: {} }, command: ["bun", FAKE_CLAUDE] });
+  const driver = await ClaudeDriver.spawn({ cwd: dir, env: { ...process.env, FAKE_CLAUDE_LOG: logPath }, mcpConfig: { mcpServers: {} }, command: [process.execPath, FAKE_CLAUDE] });
   cleanups.push(() => driver.kill());
   const stdinTexts = () => fs.existsSync(logPath)
     ? fs.readFileSync(logPath, "utf-8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.stdin).map((e) => e.stdin.message.content as string)
@@ -96,9 +75,9 @@ async function fakeClaude() {
 }
 
 async function fakeAgy(env: Record<string, string> = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "delivery-agy-"));
+  const dir = fs.mkdtempSync(path.join(broker.directory, "delivery-agy-"));
   const logPath = path.join(dir, "fake.log");
-  const driver = await AntigravityDriver.spawn({ cwd: dir, env: { ...process.env, FAKE_AGY_LOG: logPath, ...env }, command: ["bun", FAKE_AGY] });
+  const driver = await AntigravityDriver.spawn({ cwd: dir, env: { ...process.env, FAKE_AGY_LOG: logPath, ...env }, command: [process.execPath, FAKE_AGY] });
   cleanups.push(() => driver.kill());
   const stdinTexts = () => fs.existsSync(logPath)
     ? fs.readFileSync(logPath, "utf-8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.stdin).map((e) => e.stdin.message.content as string)
@@ -107,9 +86,9 @@ async function fakeAgy(env: Record<string, string> = {}) {
 }
 
 async function fakeCodex(opts: { start?: boolean } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "delivery-codex-"));
+  const dir = fs.mkdtempSync(path.join(broker.directory, "delivery-codex-"));
   const logPath = path.join(dir, "fake.log");
-  const driver = await CodexDriver.spawn(dir, { ...process.env, FAKE_CODEX_LOG: logPath }, { command: ["bun", FAKE_CODEX] });
+  const driver = await CodexDriver.spawn(dir, { ...process.env, FAKE_CODEX_LOG: logPath }, { command: [process.execPath, FAKE_CODEX] });
   cleanups.push(() => driver.kill());
   const requests = () => fs.existsSync(logPath)
     ? fs.readFileSync(logPath, "utf-8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.request)
